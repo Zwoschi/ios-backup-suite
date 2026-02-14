@@ -1,0 +1,6 @@
+[Unit]
+Description=iOS Backup Suite
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ios-backup-suite --dest /ABSOLUTE/DESTINATION/PATH --mode 2 --detect-mode index --yes
