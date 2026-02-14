@@ -406,8 +406,8 @@ fi
 # ---- iPhone dispatch ----
 
 if [ "$BACKUP_KIND" = "iphone" ]; then
-    if [ -n "$CLI_DEST_DIR" ] || [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ "$INCLUDE_PHOTODATA" -eq 1 ] || [ "$CONVERT_COMPATIBLE" -eq 1 ] || [ -n "$CLI_MOUNT_POINT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ]; then
-        echo "Error: Media-only options (--dest, --mode, --detect-mode, --source-scope, --include-photodata, --convert-compatible, --mount-point, --media-transport, --media-udid) cannot be used with --backup-kind iphone."
+    if [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ "$INCLUDE_PHOTODATA" -eq 1 ] || [ "$CONVERT_COMPATIBLE" -eq 1 ] || [ -n "$CLI_MOUNT_POINT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ]; then
+        echo "Error: Media-only options (--mode, --detect-mode, --source-scope, --include-photodata, --convert-compatible, --mount-point, --media-transport, --media-udid) cannot be used with --backup-kind iphone."
         exit 1
     fi
     if [ -n "$CLI_UDID" ]; then

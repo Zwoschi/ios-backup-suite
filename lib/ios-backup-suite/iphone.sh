@@ -100,6 +100,18 @@ run_ios_device_backup() {
         backup_root="$DEVICE_BACKUP_ROOT_DEFAULT"
     fi
 
+    if [ -n "$CLI_DEST_DIR" ]; then
+        backup_root="$CLI_DEST_DIR"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        : # use saved or default backup_root
+    else
+        local backup_root_input=""
+        echo ""
+        read -r -e -i "$backup_root" -p "Backup directory: " backup_root_input
+        backup_root="${backup_root_input:-$backup_root}"
+    fi
+    backup_root="${backup_root%/}"
+
     map_backup_kind "iphone"
     SUMMARY_BACKUP_KIND="iphone"
 
