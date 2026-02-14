@@ -384,10 +384,10 @@ run_media_backup() {
         exit 1
     else
         if [ -n "$LAST_DEST" ]; then
-            read -r -p "Destination directory [${LAST_DEST}]: " DEST_INPUT
+            read -r -e -i "$LAST_DEST" -p "Destination directory: " DEST_INPUT
             DEST_DIR="${DEST_INPUT:-$LAST_DEST}"
         else
-            read -r -p "Please enter the full destination directory path: " DEST_DIR
+            read -r -e -p "Please enter the full destination directory path: " DEST_DIR
         fi
     fi
 
@@ -560,7 +560,13 @@ run_media_backup() {
         echo "Error: Invalid mount point."
         exit 1
     fi
-    mkdir -p "$MOUNT_POINT"
+    # Clear stale FUSE mount if mkdir fails (e.g. I/O error from dead mount)
+    if ! mkdir -p "$MOUNT_POINT" 2>/dev/null; then
+        echo "Mount point inaccessible, attempting to clear stale mount..."
+        "$UNMOUNT_CMD" -uz "$MOUNT_POINT" 2>>"$ERROR_LOG" \
+            || umount -l "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
+        mkdir -p "$MOUNT_POINT"
+    fi
 
     TMP_LIST="$(mktemp)"
     SORTED_LIST="$(mktemp)"
@@ -575,13 +581,18 @@ run_media_backup() {
             return 0
         fi
         echo "Attempting to unmount iOS device..."
-        if mountpoint -q "$MOUNT_POINT"; then
+        if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
             if "$UNMOUNT_CMD" "${UNMOUNT_ARGS[@]}" "$MOUNT_POINT" 2>>"$ERROR_LOG"; then
                 echo "iOS device was unmounted from '$MOUNT_POINT'."
             else
-                echo "Warning: Unmount of '$MOUNT_POINT' failed (see log)."
-                printf 'Warning: Unmount failed for %s\n' "$MOUNT_POINT" >> "$ERROR_LOG"
+                echo "Warning: Regular unmount failed, trying lazy unmount..."
+                "$UNMOUNT_CMD" -uz "$MOUNT_POINT" 2>>"$ERROR_LOG" \
+                    || umount -l "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
             fi
+        elif ! stat "$MOUNT_POINT" >/dev/null 2>&1; then
+            echo "Stale mount detected, attempting lazy unmount..."
+            "$UNMOUNT_CMD" -uz "$MOUNT_POINT" 2>>"$ERROR_LOG" \
+                || umount -l "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
         else
             echo "Mount point was not active."
         fi
@@ -590,10 +601,16 @@ run_media_backup() {
 
     local mount_retry_answer=""
     while true; do
-        if mountpoint -q "$MOUNT_POINT"; then
+        # Clean up active or stale mount before (re)attempting
+        if mountpoint -q "$MOUNT_POINT" 2>/dev/null; then
             echo "Previous mount detected, attempting unmount..."
             "$UNMOUNT_CMD" "${UNMOUNT_ARGS[@]}" "$MOUNT_POINT" || true
+        elif ! stat "$MOUNT_POINT" >/dev/null 2>&1; then
+            echo "Stale mount detected, attempting unmount..."
+            "$UNMOUNT_CMD" -uz "$MOUNT_POINT" 2>>"$ERROR_LOG" \
+                || umount -l "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
         fi
+        mkdir -p "$MOUNT_POINT"
 
         if [ "$MEDIA_TRANSPORT" = "network" ]; then
             local MEDIA_NETWORK_DEVICES=()
@@ -613,6 +630,14 @@ run_media_backup() {
             if [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 0 ]; then
                 echo "Error: No iOS device found over network."
                 print_network_connection_help
+                # Hint if a USB device is available instead
+                local usb_check_count=0
+                usb_check_count="$(idevice_id -l 2>/dev/null | grep -c . || true)"
+                if [ "$usb_check_count" -gt 0 ]; then
+                    echo ""
+                    echo "Note: $usb_check_count iOS device(s) detected over USB."
+                    echo "Restart with USB transport if network discovery is not available."
+                fi
                 if [ "$AUTO_YES" -eq 1 ]; then
                     exit 1
                 fi
@@ -621,6 +646,7 @@ run_media_backup() {
                     echo "Operation canceled."
                     exit 1
                 fi
+                echo "Scanning for network devices..."
                 continue
             fi
 
@@ -644,6 +670,7 @@ run_media_backup() {
                         echo "Operation canceled."
                         exit 1
                     fi
+                    echo "Scanning for network devices..."
                     continue
                 fi
             elif [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 1 ]; then
@@ -712,6 +739,7 @@ run_media_backup() {
             echo "Operation canceled."
             exit 1
         fi
+        echo "Retrying mount..."
     done
 
     echo "iOS device successfully mounted at '$MOUNT_POINT'."

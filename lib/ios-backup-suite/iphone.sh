@@ -331,7 +331,7 @@ run_ios_device_restore() {
             echo "Error: Non-interactive restore requires --restore-dir."
             exit 1
         fi
-        read -r -p "Please enter restore directory path: " restore_dir
+        read -r -e -p "Please enter restore directory path: " restore_dir
         restore_dir="${restore_dir%/}"
     fi
 

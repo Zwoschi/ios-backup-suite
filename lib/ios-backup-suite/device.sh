@@ -36,6 +36,7 @@ require_single_usb_device() {
                 echo "Operation canceled."
                 exit 1
             fi
+            echo "Scanning for USB devices..."
             continue
         fi
 
@@ -67,6 +68,9 @@ print_network_connection_help() {
     echo " - Ensure iOS device is unlocked, trusted, and on the same network."
     echo " - Check network-visible devices: idevice_id -n"
     echo " - If no device appears, connect once via USB and trust this computer first."
+    echo " - Wi-Fi discovery requires 'Sync this iPhone over Wi-Fi' to be enabled"
+    echo "   in Finder (macOS) or iTunes. This cannot be configured on Linux."
+    echo "   If unavailable, use USB transport instead."
 }
 
 configure_output_behavior() {
@@ -213,7 +217,10 @@ is_true_word() {
 
 validate_udid_value() {
     local udid="$1"
-    if [[ ! "$udid" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$ ]]; then
+    # 40 hex: older devices (iPhone X and earlier)
+    # 8-16 with dash: newer devices (iPhone XS+), current usbmuxd
+    # 24 hex no dash: newer devices, older usbmuxd on Linux
+    if [[ ! "$udid" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{24})$ ]]; then
         echo "Error: Invalid UDID format '$udid'."
         exit 1
     fi
@@ -221,7 +228,7 @@ validate_udid_value() {
 
 is_probable_udid() {
     local value="$1"
-    if [[ "$value" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$ ]]; then
+    if [[ "$value" =~ ^([0-9A-Fa-f]{40}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|[0-9A-Fa-f]{24})$ ]]; then
         return 0
     fi
     return 1
