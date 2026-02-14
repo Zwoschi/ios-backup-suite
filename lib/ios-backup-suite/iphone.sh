@@ -70,6 +70,76 @@ ensure_device_encryption_mode() {
     fi
 }
 
+# ---- Wizard step functions (return 0=forward, 1=back) ----
+
+_step_iphone_backup_dir() {
+    if [ -f "$DEVICE_BACKUP_ROOT_FILE" ]; then
+        backup_root="$(sed -n '1p' "$DEVICE_BACKUP_ROOT_FILE")"
+    else
+        backup_root="$DEVICE_BACKUP_ROOT_DEFAULT"
+    fi
+
+    if [ -n "$CLI_DEST_DIR" ]; then
+        backup_root="$CLI_DEST_DIR"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        : # use saved or default backup_root
+    else
+        local backup_root_input=""
+        echo ""
+        read -r -e -i "$backup_root" -p "Backup directory (b=back): " backup_root_input
+        if is_back_request "${backup_root_input:-}"; then
+            return 1
+        fi
+        backup_root="${backup_root_input:-$backup_root}"
+    fi
+    backup_root="${backup_root%/}"
+
+    map_backup_kind "iphone"
+    SUMMARY_BACKUP_KIND="iphone"
+    return 0
+}
+
+_step_iphone_device_mode() {
+    if [ -n "$CLI_IPHONE_MODE" ]; then
+        map_iphone_mode "$CLI_IPHONE_MODE"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        map_iphone_mode "update"
+    else
+        echo ""
+        echo "Select iOS device mode:"
+        echo "  1) Full backup (replaces old backup for this iOS device)"
+        echo "  2) Backup update (incremental)"
+        echo "  3) Restore from an existing backup set"
+        read -r -p "Please choose [1/2/3/b, default 2]: " IPHONE_MODE_INPUT
+        if is_back_request "${IPHONE_MODE_INPUT:-}"; then
+            return 1
+        fi
+        IPHONE_MODE_INPUT=${IPHONE_MODE_INPUT:-2}
+        map_iphone_mode "$IPHONE_MODE_INPUT"
+    fi
+    return 0
+}
+
+_step_iphone_encryption() {
+    if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
+        map_iphone_encryption "$CLI_IPHONE_ENCRYPTION"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        map_iphone_encryption "encrypted"
+    else
+        echo ""
+        echo "Select iOS device backup encryption:"
+        echo "  1) Encrypted (recommended)"
+        echo "  2) Unencrypted"
+        read -r -p "Please choose [1/2/b, default 1]: " IPHONE_ENC_INPUT
+        if is_back_request "${IPHONE_ENC_INPUT:-}"; then
+            return 1
+        fi
+        IPHONE_ENC_INPUT=${IPHONE_ENC_INPUT:-1}
+        map_iphone_encryption "$IPHONE_ENC_INPUT"
+    fi
+    return 0
+}
+
 run_ios_device_backup() {
     local required=(idevicebackup2 idevice_id ideviceinfo mkdir rm sed find date)
     local missing=()
@@ -94,63 +164,36 @@ run_ios_device_backup() {
         handle_missing_dependencies "${missing[@]}"
     fi
 
-    if [ -f "$DEVICE_BACKUP_ROOT_FILE" ]; then
-        backup_root="$(sed -n '1p' "$DEVICE_BACKUP_ROOT_FILE")"
-    else
-        backup_root="$DEVICE_BACKUP_ROOT_DEFAULT"
-    fi
-
-    if [ -n "$CLI_DEST_DIR" ]; then
-        backup_root="$CLI_DEST_DIR"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        : # use saved or default backup_root
-    else
-        local backup_root_input=""
-        echo ""
-        read -r -e -i "$backup_root" -p "Backup directory: " backup_root_input
-        backup_root="${backup_root_input:-$backup_root}"
-    fi
-    backup_root="${backup_root%/}"
-
-    map_backup_kind "iphone"
-    SUMMARY_BACKUP_KIND="iphone"
-
-    if [ -n "$CLI_IPHONE_MODE" ]; then
-        map_iphone_mode "$CLI_IPHONE_MODE"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        map_iphone_mode "update"
-    else
-        echo ""
-        echo "Select iOS device mode:"
-        echo "  1) Full backup (replaces old backup for this iOS device)"
-        echo "  2) Backup update (incremental)"
-        echo "  3) Restore from an existing backup set"
-        read -r -p "Please choose [1/2/3, default 2]: " IPHONE_MODE_INPUT
-        IPHONE_MODE_INPUT=${IPHONE_MODE_INPUT:-2}
-        map_iphone_mode "$IPHONE_MODE_INPUT"
-    fi
-
-    if [ "$IPHONE_BACKUP_MODE" = "restore" ]; then
-        if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-            echo "Error: --iphone-encryption cannot be combined with restore mode."
-            exit 1
-        fi
-        run_ios_device_restore
-    fi
-
-    if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-        map_iphone_encryption "$CLI_IPHONE_ENCRYPTION"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        map_iphone_encryption "encrypted"
-    else
-        echo ""
-        echo "Select iOS device backup encryption:"
-        echo "  1) Encrypted (recommended)"
-        echo "  2) Unencrypted"
-        read -r -p "Please choose [1/2, default 1]: " IPHONE_ENC_INPUT
-        IPHONE_ENC_INPUT=${IPHONE_ENC_INPUT:-1}
-        map_iphone_encryption "$IPHONE_ENC_INPUT"
-    fi
+    local wizard_state="backup_dir"
+    while true; do
+        case "$wizard_state" in
+            backup_dir)
+                if _step_iphone_backup_dir; then
+                    wizard_state="device_mode"
+                else
+                    return 42  # back to backup-kind
+                fi ;;
+            device_mode)
+                if _step_iphone_device_mode; then
+                    if [ "$IPHONE_BACKUP_MODE" = "restore" ]; then
+                        if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
+                            echo "Error: --iphone-encryption cannot be combined with restore mode."
+                            exit 1
+                        fi
+                        run_ios_device_restore
+                    fi
+                    wizard_state="encryption"
+                else
+                    wizard_state="backup_dir"
+                fi ;;
+            encryption)
+                if _step_iphone_encryption; then
+                    break  # wizard done
+                else
+                    wizard_state="device_mode"
+                fi ;;
+        esac
+    done
 
     while IFS= read -r line; do
         [ -n "$line" ] && devices+=("$line")

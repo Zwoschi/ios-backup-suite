@@ -9,6 +9,7 @@ Ersteller: `Zwoschi`
 ## Funktionen
 
 - Interaktive und nicht-interaktive Ausfuehrung
+- Zurueck zum vorherigen Schritt durch Eingabe von `b` bei jeder interaktiven Abfrage
 - Gespeicherter Standard-Zielordner fuer Folgelaeufe
 - Drei klare Backup-Modi
 - Optionale Quellbereich-Auswahl (`dcim` oder `all`)
@@ -158,14 +159,14 @@ Pfadlogik:
 
 ## Interaktive Auswahlabfolge
 
-Im interaktiven Lauf erfolgt die Auswahl in dieser Reihenfolge:
+Im interaktiven Lauf erfolgt die Auswahl in dieser Reihenfolge. Durch Eingabe von `b` bei jeder Abfrage gelangt man zum vorherigen Schritt zurueck (beim ersten Schritt fuehrt `b` zurueck zur Backup-Typ-Auswahl; bei der Backup-Typ-Auswahl beendet `b` das Programm):
 
 1. Backup-Typ (`Media` oder `iOS device`)
 2. Fuer `Media`:
+- Transport (`USB` oder `Network/Wi-Fi`)
 - Zielordner
 - Hauptmodus (`1/2/3`)
 - Erkennungsmethode (`index/hash`) fuer Modus `2` oder `3`
-- Transport (`USB` oder `Network/Wi-Fi`)
 - Quellbereich (`dcim/all`)
 - Formatbehandlung (Original behalten oder `--convert-compatible`)
 - Startbestaetigung

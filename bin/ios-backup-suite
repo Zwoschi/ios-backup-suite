@@ -384,56 +384,82 @@ fi
 } >> "$ERROR_LOG"
 log_msg debug "Runtime options: yes=$AUTO_YES dry_run=$DRY_RUN json=$JSON_OUTPUT allow_low_space=$ALLOW_LOW_SPACE auto_install_deps=$AUTO_INSTALL_DEPS log_level=$LOG_LEVEL"
 
-# ---- Backup kind selection ----
+# ---- Backup kind selection + dispatch loop ----
 
-if [ -n "$CLI_BACKUP_KIND" ]; then
-    map_backup_kind "$CLI_BACKUP_KIND"
-elif [ "$AUTO_YES" -eq 1 ]; then
-    map_backup_kind "media"
-else
-    echo ""
-    echo "Select backup kind:"
-    echo "  1) Media backup (photos/videos)"
-    echo "  2) iOS device backup (idevicebackup2, iTunes-compatible format)"
-    read -r -p "Please choose [1/2, default 1]: " BACKUP_KIND_INPUT
-    BACKUP_KIND_INPUT=${BACKUP_KIND_INPUT:-1}
-    case "$BACKUP_KIND_INPUT" in
-        2) map_backup_kind "iphone" ;;
-        *) map_backup_kind "media" ;;
-    esac
-fi
+while true; do
+    if [ -n "$CLI_BACKUP_KIND" ]; then
+        map_backup_kind "$CLI_BACKUP_KIND"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        map_backup_kind "media"
+    else
+        echo ""
+        echo "Select backup kind:"
+        echo "  1) Media backup (photos/videos)"
+        echo "  2) iOS device backup (idevicebackup2, iTunes-compatible format)"
+        read -r -p "Please choose [1/2/b, default 1]: " BACKUP_KIND_INPUT
+        if is_back_request "${BACKUP_KIND_INPUT:-}"; then
+            echo "Exiting."
+            exit 0
+        fi
+        BACKUP_KIND_INPUT=${BACKUP_KIND_INPUT:-1}
+        case "$BACKUP_KIND_INPUT" in
+            2) map_backup_kind "iphone" ;;
+            *) map_backup_kind "media" ;;
+        esac
+    fi
 
-# ---- iPhone dispatch ----
+    # ---- iPhone dispatch ----
 
-if [ "$BACKUP_KIND" = "iphone" ]; then
-    if [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ "$INCLUDE_PHOTODATA" -eq 1 ] || [ "$CONVERT_COMPATIBLE" -eq 1 ] || [ -n "$CLI_MOUNT_POINT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ]; then
-        echo "Error: Media-only options (--mode, --detect-mode, --source-scope, --include-photodata, --convert-compatible, --mount-point, --media-transport, --media-udid) cannot be used with --backup-kind iphone."
+    if [ "$BACKUP_KIND" = "iphone" ]; then
+        if [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ "$INCLUDE_PHOTODATA" -eq 1 ] || [ "$CONVERT_COMPATIBLE" -eq 1 ] || [ -n "$CLI_MOUNT_POINT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ]; then
+            echo "Error: Media-only options (--mode, --detect-mode, --source-scope, --include-photodata, --convert-compatible, --mount-point, --media-transport, --media-udid) cannot be used with --backup-kind iphone."
+            exit 1
+        fi
+        if [ -n "$CLI_UDID" ]; then
+            if ! CLI_UDID="$(resolve_udid_or_alias "$CLI_UDID" "--udid")"; then
+                exit 1
+            fi
+        fi
+        if [ "$CLI_RESTORE" -eq 1 ]; then
+            if [ -n "$CLI_IPHONE_MODE" ] && [ "$CLI_IPHONE_MODE" != "restore" ] && [ "$CLI_IPHONE_MODE" != "3" ]; then
+                echo "Error: --restore cannot be combined with --iphone-mode values other than restore."
+                exit 1
+            fi
+            if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
+                echo "Error: --restore cannot be combined with --iphone-encryption."
+                exit 1
+            fi
+            run_ios_device_restore
+        fi
+        rc=0
+        run_ios_device_backup || rc=$?
+        if [ "$rc" -eq 42 ]; then
+            if [ -n "$CLI_BACKUP_KIND" ]; then
+                exit 0
+            fi
+            continue  # re-show backup-kind prompt
+        elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+        fi
+        break
+    fi
+
+    if [ -n "$CLI_IPHONE_MODE" ] || [ -n "$CLI_IPHONE_ENCRYPTION" ] || [ -n "$CLI_UDID" ] || [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ]; then
+        echo "Error: iOS device options (--iphone-mode, --iphone-encryption, --udid, --restore, --restore-dir) require --backup-kind iphone."
         exit 1
     fi
-    if [ -n "$CLI_UDID" ]; then
-        if ! CLI_UDID="$(resolve_udid_or_alias "$CLI_UDID" "--udid")"; then
-            exit 1
+
+    # ---- Media backup ----
+
+    rc=0
+    run_media_backup || rc=$?
+    if [ "$rc" -eq 42 ]; then
+        if [ -n "$CLI_BACKUP_KIND" ]; then
+            exit 0
         fi
+        continue  # re-show backup-kind prompt
+    elif [ "$rc" -ne 0 ]; then
+        exit "$rc"
     fi
-    if [ "$CLI_RESTORE" -eq 1 ]; then
-        if [ -n "$CLI_IPHONE_MODE" ] && [ "$CLI_IPHONE_MODE" != "restore" ] && [ "$CLI_IPHONE_MODE" != "3" ]; then
-            echo "Error: --restore cannot be combined with --iphone-mode values other than restore."
-            exit 1
-        fi
-        if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-            echo "Error: --restore cannot be combined with --iphone-encryption."
-            exit 1
-        fi
-        run_ios_device_restore
-    fi
-    run_ios_device_backup
-fi
-
-if [ -n "$CLI_IPHONE_MODE" ] || [ -n "$CLI_IPHONE_ENCRYPTION" ] || [ -n "$CLI_UDID" ] || [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ]; then
-    echo "Error: iOS device options (--iphone-mode, --iphone-encryption, --udid, --restore, --restore-dir) require --backup-kind iphone."
-    exit 1
-fi
-
-# ---- Media backup ----
-
-run_media_backup
+    break
+done

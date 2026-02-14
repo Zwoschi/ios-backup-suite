@@ -318,14 +318,9 @@ _process_file_signature_converted() {
     USED_SIG_COUNT["$SIG_KEY"]=$(( ${USED_SIG_COUNT["$SIG_KEY"]:-0} + 1 ))
 }
 
-# ---- Main media backup entry point ----
+# ---- Wizard step functions (return 0=forward, 1=back) ----
 
-run_media_backup() {
-    SUMMARY_BACKUP_KIND="media"
-    MEDIA_TRANSPORT="usb"
-    MEDIA_TRANSPORT_LABEL="USB"
-    MEDIA_SELECTED_UDID=""
-
+_step_media_transport() {
     if [ -n "$CLI_MEDIA_TRANSPORT" ]; then
         map_media_transport "$CLI_MEDIA_TRANSPORT"
     elif [ "$AUTO_YES" -eq 1 ]; then
@@ -335,7 +330,10 @@ run_media_backup() {
         echo "Select media transport:"
         echo "  1) USB (recommended)"
         echo "  2) Network (Wi-Fi)"
-        read -r -p "Please choose [1/2, default 1]: " MEDIA_TRANSPORT_INPUT
+        read -r -p "Please choose [1/2/b, default 1]: " MEDIA_TRANSPORT_INPUT
+        if is_back_request "${MEDIA_TRANSPORT_INPUT:-}"; then
+            return 1
+        fi
         MEDIA_TRANSPORT_INPUT=${MEDIA_TRANSPORT_INPUT:-1}
         map_media_transport "$MEDIA_TRANSPORT_INPUT"
     fi
@@ -368,7 +366,10 @@ run_media_backup() {
     fi
 
     pick_unmount_cmd
+    return 0
+}
 
+_step_media_dest_dir() {
     local LAST_DEST=""
     if [ -f "$LAST_DEST_FILE" ]; then
         LAST_DEST="$(sed -n '1p' "$LAST_DEST_FILE")"
@@ -384,10 +385,16 @@ run_media_backup() {
         exit 1
     else
         if [ -n "$LAST_DEST" ]; then
-            read -r -e -i "$LAST_DEST" -p "Destination directory: " DEST_INPUT
+            read -r -e -i "$LAST_DEST" -p "Destination directory (b=back): " DEST_INPUT
+            if is_back_request "${DEST_INPUT:-}"; then
+                return 1
+            fi
             DEST_DIR="${DEST_INPUT:-$LAST_DEST}"
         else
-            read -r -e -p "Please enter the full destination directory path: " DEST_DIR
+            read -r -e -p "Please enter the full destination directory path (b=back): " DEST_DIR
+            if is_back_request "${DEST_DIR:-}"; then
+                return 1
+            fi
         fi
     fi
 
@@ -407,8 +414,8 @@ run_media_backup() {
                 mkdir -p "$DEST_DIR"
                 echo "Directory '$DEST_DIR' was created."
             else
-                echo "Operation canceled."
-                exit 0
+                echo "Directory not created. Please enter a different path."
+                return 1
             fi
         fi
     fi
@@ -421,28 +428,34 @@ run_media_backup() {
     DETECT_METHOD="none"
     DETECT_LABEL="None (full copy)"
 
+    return 0
+}
+
+_step_media_backup_mode() {
     if [ -n "$CLI_MODE_INPUT" ]; then
         map_backup_mode "$CLI_MODE_INPUT"
+    elif [ "$AUTO_YES" -eq 1 ]; then
+        map_backup_mode "2"
+        echo "Note: Non-interactive run without --mode defaults to mode 2 (new media only)."
     else
-        if [ "$AUTO_YES" -eq 1 ]; then
-            map_backup_mode "2"
-            echo "Note: Non-interactive run without --mode defaults to mode 2 (new media only)."
-        else
-            echo ""
-            echo "Select main mode:"
-            echo "  1) Full copy (one-time, no index/hash)"
-            echo "  2) New media only (flat media folder)"
-            echo "  3) Source-like folder structure (new media only)"
-            read -r -p "Please choose [1/2/3, default 1]: " MODE_INPUT
-            MODE_INPUT=${MODE_INPUT:-1}
-            map_backup_mode "$MODE_INPUT"
+        echo ""
+        echo "Select main mode:"
+        echo "  1) Full copy (one-time, no index/hash)"
+        echo "  2) New media only (flat media folder)"
+        echo "  3) Source-like folder structure (new media only)"
+        read -r -p "Please choose [1/2/3/b, default 1]: " MODE_INPUT
+        if is_back_request "${MODE_INPUT:-}"; then
+            return 1
         fi
+        MODE_INPUT=${MODE_INPUT:-1}
+        map_backup_mode "$MODE_INPUT"
     fi
+    return 0
+}
 
-    if [ "$BACKUP_MODE" = "full" ]; then
-        DETECT_METHOD="none"
-        DETECT_LABEL="None (full copy)"
-    elif [ -n "$CLI_DETECT_INPUT" ]; then
+_step_media_detect_method() {
+    # Only called when BACKUP_MODE is not "full"
+    if [ -n "$CLI_DETECT_INPUT" ]; then
         map_detect_mode "$CLI_DETECT_INPUT"
     elif [ "$AUTO_YES" -eq 1 ]; then
         map_detect_mode "index"
@@ -451,25 +464,22 @@ run_media_backup() {
         echo "Select detection method for new media:"
         echo "  1) Index-based (faster, not fully rename-safe)"
         echo "  2) Hash-based (rename-safe, slower)"
-        read -r -p "Please choose [1/2, default 1]: " DETECT_INPUT
+        read -r -p "Please choose [1/2/b, default 1]: " DETECT_INPUT
+        if is_back_request "${DETECT_INPUT:-}"; then
+            return 1
+        fi
         DETECT_INPUT=${DETECT_INPUT:-1}
         case "$DETECT_INPUT" in
             2) map_detect_mode "hash" ;;
             *) map_detect_mode "index" ;;
         esac
     fi
+    return 0
+}
 
-    if [ "$BACKUP_MODE" = "full" ] && [ -n "$CLI_DETECT_INPUT" ]; then
-        echo "Error: --detect-mode is only valid for mode 2/3."
-        exit 1
-    fi
-
-    echo "Selected mode: $MODE_LABEL"
-    if [ "$BACKUP_MODE" != "full" ]; then
-        echo "Selected detection: $DETECT_LABEL"
-    fi
-    SUMMARY_MODE="$BACKUP_MODE"
-    SUMMARY_DETECT="$DETECT_METHOD"
+_step_media_source_scope() {
+    # Reset to initial value for re-entry
+    INCLUDE_PHOTODATA="$cli_include_photodata"
 
     SOURCE_SCOPE_LABEL="DCIM only"
     if [ -n "$CLI_SOURCE_SCOPE" ]; then
@@ -487,7 +497,8 @@ run_media_backup() {
                 exit 1
                 ;;
         esac
-    elif [ "$INCLUDE_PHOTODATA" -eq 1 ]; then
+    elif [ "$cli_include_photodata" -eq 1 ]; then
+        INCLUDE_PHOTODATA=1
         SOURCE_SCOPE_LABEL="All available sources (DCIM + PhotoData originals)"
     elif [ "$AUTO_YES" -eq 1 ]; then
         INCLUDE_PHOTODATA=1
@@ -497,7 +508,10 @@ run_media_backup() {
         echo "Select source scope:"
         echo "  1) All available sources (DCIM + PhotoData originals) (recommended)"
         echo "  2) DCIM only"
-        read -r -p "Please choose [1/2, default 1]: " SOURCE_SCOPE_INPUT
+        read -r -p "Please choose [1/2/b, default 1]: " SOURCE_SCOPE_INPUT
+        if is_back_request "${SOURCE_SCOPE_INPUT:-}"; then
+            return 1
+        fi
         SOURCE_SCOPE_INPUT=${SOURCE_SCOPE_INPUT:-1}
         case "$SOURCE_SCOPE_INPUT" in
             2)
@@ -512,14 +526,23 @@ run_media_backup() {
     fi
 
     echo "Selected source scope: $SOURCE_SCOPE_LABEL"
+    return 0
+}
 
-    if [ "$AUTO_YES" -ne 1 ] && [ "$CONVERT_COMPATIBLE" -eq 0 ]; then
+_step_media_format_handling() {
+    if [ "$AUTO_YES" -ne 1 ] && [ "$cli_convert_compat" -ne 1 ]; then
+        # Reset for re-entry (user may have previously selected convert)
+        CONVERT_COMPATIBLE=0
+
         echo ""
         echo "Select format handling:"
         echo "  1) Keep original formats (recommended for lossless backup)"
         echo "  2) Convert Apple formats for compatibility (HEIC/HEIF -> JPEG, HEVC video -> H.264 MP4)"
         echo "     Live Photos: companion video is skipped when pair metadata confirms it."
-        read -r -p "Please choose [1/2, default 1]: " CONVERT_INPUT
+        read -r -p "Please choose [1/2/b, default 1]: " CONVERT_INPUT
+        if is_back_request "${CONVERT_INPUT:-}"; then
+            return 1
+        fi
         CONVERT_INPUT=${CONVERT_INPUT:-1}
         if [ "$CONVERT_INPUT" = "2" ]; then
             CONVERT_COMPATIBLE=1
@@ -539,6 +562,84 @@ run_media_backup() {
     else
         echo "Selected format handling: Keep original formats"
     fi
+
+    return 0
+}
+
+# ---- Main media backup entry point ----
+
+run_media_backup() {
+    SUMMARY_BACKUP_KIND="media"
+    MEDIA_TRANSPORT="usb"
+    MEDIA_TRANSPORT_LABEL="USB"
+    MEDIA_SELECTED_UDID=""
+
+    # Capture CLI-set values for skip detection during back navigation
+    local cli_convert_compat=$CONVERT_COMPATIBLE
+    local cli_include_photodata=$INCLUDE_PHOTODATA
+    local wizard_state="transport"
+
+    while true; do
+        case "$wizard_state" in
+            transport)
+                if _step_media_transport; then
+                    wizard_state="dest_dir"
+                else
+                    return 42  # back to backup-kind
+                fi ;;
+            dest_dir)
+                if _step_media_dest_dir; then
+                    wizard_state="backup_mode"
+                else
+                    wizard_state="transport"
+                fi ;;
+            backup_mode)
+                if _step_media_backup_mode; then
+                    wizard_state="detect_method"
+                else
+                    wizard_state="dest_dir"
+                fi ;;
+            detect_method)
+                if [ "$BACKUP_MODE" = "full" ]; then
+                    if [ -n "$CLI_DETECT_INPUT" ]; then
+                        echo "Error: --detect-mode is only valid for mode 2/3."
+                        exit 1
+                    fi
+                    DETECT_METHOD="none"
+                    DETECT_LABEL="None (full copy)"
+                    SUMMARY_MODE="$BACKUP_MODE"
+                    SUMMARY_DETECT="$DETECT_METHOD"
+                    echo "Selected mode: $MODE_LABEL"
+                    wizard_state="source_scope"
+                    continue
+                fi
+                if _step_media_detect_method; then
+                    SUMMARY_MODE="$BACKUP_MODE"
+                    SUMMARY_DETECT="$DETECT_METHOD"
+                    echo "Selected mode: $MODE_LABEL"
+                    echo "Selected detection: $DETECT_LABEL"
+                    wizard_state="source_scope"
+                else
+                    wizard_state="backup_mode"
+                fi ;;
+            source_scope)
+                if _step_media_source_scope; then
+                    wizard_state="format_handling"
+                else
+                    if [ "$BACKUP_MODE" = "full" ]; then
+                        wizard_state="backup_mode"
+                    else
+                        wizard_state="detect_method"
+                    fi
+                fi ;;
+            format_handling)
+                if _step_media_format_handling; then
+                    break  # wizard done
+                else
+                    wizard_state="source_scope"
+                fi ;;
+        esac
+    done
 
     if [ "$BACKUP_MODE" = "full" ]; then
         if [ -n "$(find "$DEST_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then

@@ -9,6 +9,7 @@ Creator: `Zwoschi`
 ## Features
 
 - Interactive and non-interactive runs
+- Navigate back to the previous step by typing `b` at any interactive prompt
 - Saved default destination for later runs
 - Three clear backup modes
 - Optional source scope selection (`dcim` or `all`)
@@ -159,14 +160,14 @@ Path handling:
 
 ## Interactive Selection Flow
 
-When running interactively, selection follows this sequence:
+When running interactively, selection follows this sequence. Type `b` at any prompt to go back to the previous step (at the first step, `b` returns to backup kind selection; at backup kind, `b` exits gracefully):
 
 1. Backup kind (`Media` or `iOS device`)
 2. For `Media`:
+- Transport (`USB` or `Network/Wi-Fi`)
 - Destination directory
 - Main mode (`1/2/3`)
 - Detection method (`index/hash`) for mode `2` or `3`
-- Transport (`USB` or `Network/Wi-Fi`)
 - Source scope (`dcim/all`)
 - Format handling (keep originals or `--convert-compatible`)
 - Start confirmation

@@ -221,6 +221,11 @@ confirm_yes_no() {
     return 1
 }
 
+# Returns 0 (true) if the input is a back navigation request.
+is_back_request() {
+    [[ "${1:-}" =~ ^[Bb]$ ]]
+}
+
 print_progress_bar() {
     local processed="$1" total="$2" copied="$3" skipped="$4" errors="$5"
     local percent filled_len i
