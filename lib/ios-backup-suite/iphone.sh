@@ -224,6 +224,74 @@ run_ios_device_backup() {
     backup_dir="$backup_root/$selected_udid"
     mode_file="$backup_root/.${selected_udid}.mode"
 
+    # Pre-flight disk space check
+    local device_total=""
+    local device_avail=""
+    local device_used=0
+    local host_free=0
+    local existing_backup_size=0
+    local estimated_bytes=0
+    local estimated_human=""
+    local host_free_human=""
+
+    device_total="$(ideviceinfo -u "$selected_udid" -q com.apple.disk_usage -k TotalDataCapacity 2>/dev/null || true)"
+    device_avail="$(ideviceinfo -u "$selected_udid" -q com.apple.disk_usage -k TotalDataAvailable 2>/dev/null || true)"
+
+    if [ -n "$device_total" ] && [ -n "$device_avail" ] && [ "$device_total" -gt 0 ] 2>/dev/null; then
+        device_used=$((device_total - device_avail))
+        host_free="$(df -PB1 "$backup_root" | awk 'NR==2 {print $4}')"
+
+        if [ "$IPHONE_BACKUP_MODE" = "update" ] && [ -d "$backup_dir" ]; then
+            existing_backup_size="$(du -sb "$backup_dir" 2>/dev/null | awk '{print $1}')"
+            existing_backup_size="${existing_backup_size:-0}"
+            # Incremental: estimate 10% of device data as delta, minimum 1 GiB
+            estimated_bytes=$((device_used / 10))
+            if [ "$estimated_bytes" -lt 1073741824 ]; then
+                estimated_bytes=1073741824
+            fi
+        else
+            # Full backup: estimate device used data (backup is typically smaller
+            # due to excluded system files, but this is a safe upper bound)
+            estimated_bytes="$device_used"
+        fi
+
+        estimated_human="$(human_bytes "$estimated_bytes")"
+        host_free_human="$(human_bytes "$host_free")"
+
+        echo ""
+        echo "Disk space check:"
+        echo " - Device data used:  $(human_bytes "$device_used")"
+        if [ "$IPHONE_BACKUP_MODE" = "update" ] && [ "$existing_backup_size" -gt 0 ]; then
+            echo " - Existing backup:   $(human_bytes "$existing_backup_size")"
+        fi
+        echo " - Estimated need:    $estimated_human"
+        echo " - Available on host: $host_free_human"
+
+        if [ "$host_free" -lt "$estimated_bytes" ]; then
+            echo ""
+            echo "Warning: Available disk space may be insufficient for this backup."
+            echo " - Estimated:  $estimated_human"
+            echo " - Available:  $host_free_human"
+            printf 'Warning: Preflight low-space for device backup. estimated=%s available=%s\n' \
+                "$estimated_human" "$host_free_human" >> "$ERROR_LOG"
+
+            if [ "$ALLOW_LOW_SPACE" -eq 1 ]; then
+                echo "Continuing despite low-space warning due to --allow-low-space."
+            elif [ "$AUTO_YES" -eq 1 ]; then
+                echo "Error: Non-interactive run hit low-space warning. Use --allow-low-space to continue."
+                printf 'Error: Non-interactive abort due to low-space without --allow-low-space.\n' >> "$ERROR_LOG"
+                exit 1
+            elif ! confirm_yes_no "Continue anyway?" 0; then
+                echo "Operation canceled."
+                exit 1
+            fi
+        fi
+    else
+        echo "Note: Could not query device storage info. Skipping disk space pre-check."
+        printf 'Note: disk_usage query returned empty (total=%s avail=%s)\n' \
+            "${device_total:-empty}" "${device_avail:-empty}" >> "$ERROR_LOG"
+    fi
+
     ensure_device_encryption_mode "$selected_udid" "$IPHONE_ENCRYPTION_MODE"
 
     if [ "$IPHONE_BACKUP_MODE" = "full" ]; then
