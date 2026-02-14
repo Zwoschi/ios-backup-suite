@@ -28,7 +28,15 @@ require_single_usb_device() {
         if [ "${#devices[@]}" -eq 0 ]; then
             echo "Error: No iOS device detected. Connect, unlock, and trust this computer."
             print_device_connection_help
-            exit 1
+            if [ "$AUTO_YES" -eq 1 ]; then
+                exit 1
+            fi
+            read -r -p "Press Enter to re-check (or type q to cancel): " answer
+            if [ "$answer" = "q" ] || [ "$answer" = "Q" ]; then
+                echo "Operation canceled."
+                exit 1
+            fi
+            continue
         fi
 
         if [ "${#devices[@]}" -eq 1 ]; then

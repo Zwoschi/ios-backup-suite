@@ -588,102 +588,131 @@ run_media_backup() {
         return 0
     }
 
-    if mountpoint -q "$MOUNT_POINT"; then
-        echo "Previous mount detected, attempting unmount..."
-        "$UNMOUNT_CMD" "${UNMOUNT_ARGS[@]}" "$MOUNT_POINT" || true
-    fi
-
-    if [ "$MEDIA_TRANSPORT" = "network" ]; then
-        local MEDIA_NETWORK_DEVICES=()
-        while IFS= read -r line; do
-            [ -n "$line" ] && MEDIA_NETWORK_DEVICES+=("$line")
-        done < <(idevice_id -n 2>>"$ERROR_LOG" || true)
-
-        if [ "$AUTO_YES" -ne 1 ]; then
-            for dev in "${MEDIA_NETWORK_DEVICES[@]}"; do
-                prompt_udid_alias_for_missing "$dev"
-            done
-            if [ "${#MEDIA_NETWORK_DEVICES[@]}" -gt 0 ] && confirm_yes_no "Open UDID alias management?" 0; then
-                manage_udid_aliases_interactive "${MEDIA_NETWORK_DEVICES[@]}"
-            fi
+    local mount_retry_answer=""
+    while true; do
+        if mountpoint -q "$MOUNT_POINT"; then
+            echo "Previous mount detected, attempting unmount..."
+            "$UNMOUNT_CMD" "${UNMOUNT_ARGS[@]}" "$MOUNT_POINT" || true
         fi
 
-        if [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 0 ]; then
-            echo "Error: No iOS device found over network."
-            print_network_connection_help
-            exit 1
-        fi
+        if [ "$MEDIA_TRANSPORT" = "network" ]; then
+            local MEDIA_NETWORK_DEVICES=()
+            while IFS= read -r line; do
+                [ -n "$line" ] && MEDIA_NETWORK_DEVICES+=("$line")
+            done < <(idevice_id -n 2>>"$ERROR_LOG" || true)
 
-        if [ -n "$CLI_MEDIA_UDID" ]; then
-            MEDIA_SELECTED_UDID="$CLI_MEDIA_UDID"
-            local MEDIA_FOUND_UDID=0
-            for dev in "${MEDIA_NETWORK_DEVICES[@]}"; do
-                if [ "$dev" = "$MEDIA_SELECTED_UDID" ]; then
-                    MEDIA_FOUND_UDID=1
-                    break
-                fi
-            done
-            if [ "$MEDIA_FOUND_UDID" -ne 1 ]; then
-                echo "Error: --media-udid '$MEDIA_SELECTED_UDID' is not currently visible over network."
-                print_network_connection_help
-                exit 1
-            fi
-        elif [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 1 ]; then
-            MEDIA_SELECTED_UDID="${MEDIA_NETWORK_DEVICES[0]}"
-        elif [ "$AUTO_YES" -eq 1 ]; then
-            echo "Error: Non-interactive network media transfer requires --media-udid when multiple devices are visible."
-            exit 1
-        else
-            while true; do
-                echo ""
-                echo "Network-visible iOS devices:"
-                local idx=1
+            if [ "$AUTO_YES" -ne 1 ]; then
                 for dev in "${MEDIA_NETWORK_DEVICES[@]}"; do
-                    echo "  $idx) $(udid_alias_label "$dev")"
-                    idx=$((idx + 1))
+                    prompt_udid_alias_for_missing "$dev"
                 done
-                echo "  a) Add/rename UDID alias"
-                read -r -p "Select device [1-${#MEDIA_NETWORK_DEVICES[@]} or a]: " MEDIA_DEVICE_INPUT
-                if [ "$MEDIA_DEVICE_INPUT" = "a" ] || [ "$MEDIA_DEVICE_INPUT" = "A" ]; then
-                    read -r -p "Enter device number to set/rename alias [1-${#MEDIA_NETWORK_DEVICES[@]}]: " MEDIA_ALIAS_INPUT
-                    if ! [[ "$MEDIA_ALIAS_INPUT" =~ ^[0-9]+$ ]] || [ "$MEDIA_ALIAS_INPUT" -lt 1 ] || [ "$MEDIA_ALIAS_INPUT" -gt "${#MEDIA_NETWORK_DEVICES[@]}" ]; then
+                if [ "${#MEDIA_NETWORK_DEVICES[@]}" -gt 0 ] && confirm_yes_no "Open UDID alias management?" 0; then
+                    manage_udid_aliases_interactive "${MEDIA_NETWORK_DEVICES[@]}"
+                fi
+            fi
+
+            if [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 0 ]; then
+                echo "Error: No iOS device found over network."
+                print_network_connection_help
+                if [ "$AUTO_YES" -eq 1 ]; then
+                    exit 1
+                fi
+                read -r -p "Press Enter to retry (or type q to cancel): " mount_retry_answer
+                if [ "$mount_retry_answer" = "q" ] || [ "$mount_retry_answer" = "Q" ]; then
+                    echo "Operation canceled."
+                    exit 1
+                fi
+                continue
+            fi
+
+            if [ -n "$CLI_MEDIA_UDID" ]; then
+                MEDIA_SELECTED_UDID="$CLI_MEDIA_UDID"
+                local MEDIA_FOUND_UDID=0
+                for dev in "${MEDIA_NETWORK_DEVICES[@]}"; do
+                    if [ "$dev" = "$MEDIA_SELECTED_UDID" ]; then
+                        MEDIA_FOUND_UDID=1
+                        break
+                    fi
+                done
+                if [ "$MEDIA_FOUND_UDID" -ne 1 ]; then
+                    echo "Error: --media-udid '$MEDIA_SELECTED_UDID' is not currently visible over network."
+                    print_network_connection_help
+                    if [ "$AUTO_YES" -eq 1 ]; then
+                        exit 1
+                    fi
+                    read -r -p "Press Enter to retry (or type q to cancel): " mount_retry_answer
+                    if [ "$mount_retry_answer" = "q" ] || [ "$mount_retry_answer" = "Q" ]; then
+                        echo "Operation canceled."
+                        exit 1
+                    fi
+                    continue
+                fi
+            elif [ "${#MEDIA_NETWORK_DEVICES[@]}" -eq 1 ]; then
+                MEDIA_SELECTED_UDID="${MEDIA_NETWORK_DEVICES[0]}"
+            elif [ "$AUTO_YES" -eq 1 ]; then
+                echo "Error: Non-interactive network media transfer requires --media-udid when multiple devices are visible."
+                exit 1
+            else
+                while true; do
+                    echo ""
+                    echo "Network-visible iOS devices:"
+                    local idx=1
+                    for dev in "${MEDIA_NETWORK_DEVICES[@]}"; do
+                        echo "  $idx) $(udid_alias_label "$dev")"
+                        idx=$((idx + 1))
+                    done
+                    echo "  a) Add/rename UDID alias"
+                    read -r -p "Select device [1-${#MEDIA_NETWORK_DEVICES[@]} or a]: " MEDIA_DEVICE_INPUT
+                    if [ "$MEDIA_DEVICE_INPUT" = "a" ] || [ "$MEDIA_DEVICE_INPUT" = "A" ]; then
+                        read -r -p "Enter device number to set/rename alias [1-${#MEDIA_NETWORK_DEVICES[@]}]: " MEDIA_ALIAS_INPUT
+                        if ! [[ "$MEDIA_ALIAS_INPUT" =~ ^[0-9]+$ ]] || [ "$MEDIA_ALIAS_INPUT" -lt 1 ] || [ "$MEDIA_ALIAS_INPUT" -gt "${#MEDIA_NETWORK_DEVICES[@]}" ]; then
+                            echo "Error: Invalid selection."
+                            continue
+                        fi
+                        local MEDIA_ALIAS_UDID="${MEDIA_NETWORK_DEVICES[$((MEDIA_ALIAS_INPUT - 1))]}"
+                        prompt_udid_alias_rename "$MEDIA_ALIAS_UDID" || true
+                        continue
+                    fi
+                    if ! [[ "$MEDIA_DEVICE_INPUT" =~ ^[0-9]+$ ]] || [ "$MEDIA_DEVICE_INPUT" -lt 1 ] || [ "$MEDIA_DEVICE_INPUT" -gt "${#MEDIA_NETWORK_DEVICES[@]}" ]; then
                         echo "Error: Invalid selection."
                         continue
                     fi
-                    local MEDIA_ALIAS_UDID="${MEDIA_NETWORK_DEVICES[$((MEDIA_ALIAS_INPUT - 1))]}"
-                    prompt_udid_alias_rename "$MEDIA_ALIAS_UDID" || true
-                    continue
-                fi
-                if ! [[ "$MEDIA_DEVICE_INPUT" =~ ^[0-9]+$ ]] || [ "$MEDIA_DEVICE_INPUT" -lt 1 ] || [ "$MEDIA_DEVICE_INPUT" -gt "${#MEDIA_NETWORK_DEVICES[@]}" ]; then
-                    echo "Error: Invalid selection."
-                    continue
-                fi
-                MEDIA_SELECTED_UDID="${MEDIA_NETWORK_DEVICES[$((MEDIA_DEVICE_INPUT - 1))]}"
-                break
-            done
+                    MEDIA_SELECTED_UDID="${MEDIA_NETWORK_DEVICES[$((MEDIA_DEVICE_INPUT - 1))]}"
+                    break
+                done
+            fi
+
+            echo "Connecting iOS device over network..."
+            echo "Transport: $MEDIA_TRANSPORT_LABEL"
+            echo "Device: $(udid_alias_label "$MEDIA_SELECTED_UDID")"
+            ifuse --network --udid "$MEDIA_SELECTED_UDID" "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
+        else
+            local MEDIA_USB_UDID=""
+            MEDIA_USB_UDID="$(require_single_usb_device "USB media transfer")"
+            if [ "$AUTO_YES" -ne 1 ]; then
+                prompt_udid_alias_for_missing "$MEDIA_USB_UDID"
+            fi
+            echo "Connecting iOS device..."
+            echo "Transport: $MEDIA_TRANSPORT_LABEL"
+            echo "Device: $(udid_alias_label "$MEDIA_USB_UDID")"
+            echo "Please ensure your iOS device is unlocked and trusted on this computer."
+            ifuse "$MOUNT_POINT" 2>>"$ERROR_LOG" || true
         fi
 
-        echo "Connecting iOS device over network..."
-        echo "Transport: $MEDIA_TRANSPORT_LABEL"
-        echo "Device: $(udid_alias_label "$MEDIA_SELECTED_UDID")"
-        ifuse --network --udid "$MEDIA_SELECTED_UDID" "$MOUNT_POINT"
-    else
-        local MEDIA_USB_UDID=""
-        MEDIA_USB_UDID="$(require_single_usb_device "USB media transfer")"
-        if [ "$AUTO_YES" -ne 1 ]; then
-            prompt_udid_alias_for_missing "$MEDIA_USB_UDID"
+        if mountpoint -q "$MOUNT_POINT"; then
+            break
         fi
-        echo "Connecting iOS device..."
-        echo "Transport: $MEDIA_TRANSPORT_LABEL"
-        echo "Device: $(udid_alias_label "$MEDIA_USB_UDID")"
-        echo "Please ensure your iOS device is unlocked and trusted on this computer."
-        ifuse "$MOUNT_POINT"
-    fi
 
-    if ! mountpoint -q "$MOUNT_POINT"; then
         echo "Error: Failed to mount iOS device."
-        exit 1
-    fi
+        if [ "$AUTO_YES" -eq 1 ]; then
+            exit 1
+        fi
+        echo "Ensure the device is unlocked and has trusted this computer, then try again."
+        read -r -p "Press Enter to retry (or type q to cancel): " mount_retry_answer
+        if [ "$mount_retry_answer" = "q" ] || [ "$mount_retry_answer" = "Q" ]; then
+            echo "Operation canceled."
+            exit 1
+        fi
+    done
 
     echo "iOS device successfully mounted at '$MOUNT_POINT'."
 
