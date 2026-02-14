@@ -133,6 +133,7 @@ _run_install_command() {
 }
 
 _verify_commands_installed() {
+    hash -r 2>/dev/null || true
     local still_missing=()
     local c
     for c in "$@"; do

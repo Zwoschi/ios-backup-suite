@@ -18,6 +18,16 @@
 
 set -euo pipefail
 
+# ---- Ensure Perl vendor/site paths are available (may be stripped by sudo) ----
+
+for _ibs_perldir in /usr/bin/vendor_perl /usr/bin/site_perl /usr/bin/core_perl; do
+    case ":$PATH:" in
+        *":$_ibs_perldir:"*) ;;
+        *) [ -d "$_ibs_perldir" ] && PATH="$PATH:$_ibs_perldir" ;;
+    esac
+done
+unset _ibs_perldir
+
 # ---- Source loader ----
 
 _IBS_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
