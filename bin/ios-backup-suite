@@ -338,7 +338,8 @@ fi
 exec 3>&1
 configure_output_behavior
 init_runtime_paths
-trap 'on_exit' EXIT SIGINT SIGTERM
+trap 'on_exit' EXIT
+trap 'trap - INT TERM; kill 0 2>/dev/null; exit 130' INT TERM
 acquire_run_lock
 
 # ---- Standalone commands ----
