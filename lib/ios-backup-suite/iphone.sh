@@ -21,18 +21,21 @@ ensure_device_encryption_mode() {
                 exit 1
             fi
         else
-            read -r -s -p "Set backup password: " password
-            echo ""
-            read -r -s -p "Confirm backup password: " password_confirm
-            echo ""
-            if [ "$password" != "$password_confirm" ]; then
-                echo "Error: Password confirmation does not match."
-                exit 1
-            fi
-            if [ -z "$password" ]; then
-                echo "Error: Empty password is not allowed."
-                exit 1
-            fi
+            while true; do
+                read -r -s -p "Set backup password: " password
+                echo ""
+                if [ -z "$password" ]; then
+                    echo "Password must not be empty. Try again."
+                    continue
+                fi
+                read -r -s -p "Confirm backup password: " password_confirm
+                echo ""
+                if [ "$password" != "$password_confirm" ]; then
+                    echo "Passwords do not match. Try again."
+                    continue
+                fi
+                break
+            done
         fi
         echo "Enabling encrypted iOS device backup on device..."
         run_interruptible idevicebackup2 -u "$udid" encryption on "$password" >>"$ERROR_LOG" 2>&1 || {
@@ -50,12 +53,14 @@ ensure_device_encryption_mode() {
                 exit 1
             fi
         else
-            read -r -s -p "Current backup password to disable encryption: " password
-            echo ""
-            if [ -z "$password" ]; then
-                echo "Error: Password is required."
-                exit 1
-            fi
+            while true; do
+                read -r -s -p "Current backup password to disable encryption: " password
+                echo ""
+                if [ -n "$password" ]; then
+                    break
+                fi
+                echo "Password must not be empty. Try again."
+            done
         fi
         echo "Disabling encrypted iOS device backup on device..."
         run_interruptible idevicebackup2 -u "$udid" encryption off "$password" >>"$ERROR_LOG" 2>&1 || {
