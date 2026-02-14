@@ -465,7 +465,9 @@ run_media_backup() {
     fi
 
     echo "Selected mode: $MODE_LABEL"
-    echo "Selected detection: $DETECT_LABEL"
+    if [ "$BACKUP_MODE" != "full" ]; then
+        echo "Selected detection: $DETECT_LABEL"
+    fi
     SUMMARY_MODE="$BACKUP_MODE"
     SUMMARY_DETECT="$DETECT_METHOD"
 
@@ -488,23 +490,23 @@ run_media_backup() {
     elif [ "$INCLUDE_PHOTODATA" -eq 1 ]; then
         SOURCE_SCOPE_LABEL="All available sources (DCIM + PhotoData originals)"
     elif [ "$AUTO_YES" -eq 1 ]; then
-        INCLUDE_PHOTODATA=0
-        SOURCE_SCOPE_LABEL="DCIM only"
+        INCLUDE_PHOTODATA=1
+        SOURCE_SCOPE_LABEL="All available sources (DCIM + PhotoData originals)"
     else
         echo ""
         echo "Select source scope:"
-        echo "  1) DCIM only (recommended)"
-        echo "  2) All available sources (DCIM + PhotoData originals)"
+        echo "  1) All available sources (DCIM + PhotoData originals) (recommended)"
+        echo "  2) DCIM only"
         read -r -p "Please choose [1/2, default 1]: " SOURCE_SCOPE_INPUT
         SOURCE_SCOPE_INPUT=${SOURCE_SCOPE_INPUT:-1}
         case "$SOURCE_SCOPE_INPUT" in
             2)
-                INCLUDE_PHOTODATA=1
-                SOURCE_SCOPE_LABEL="All available sources (DCIM + PhotoData originals)"
-                ;;
-            *)
                 INCLUDE_PHOTODATA=0
                 SOURCE_SCOPE_LABEL="DCIM only"
+                ;;
+            *)
+                INCLUDE_PHOTODATA=1
+                SOURCE_SCOPE_LABEL="All available sources (DCIM + PhotoData originals)"
                 ;;
         esac
     fi
@@ -668,6 +670,9 @@ run_media_backup() {
     else
         local MEDIA_USB_UDID=""
         MEDIA_USB_UDID="$(require_single_usb_device "USB media transfer")"
+        if [ "$AUTO_YES" -ne 1 ]; then
+            prompt_udid_alias_for_missing "$MEDIA_USB_UDID"
+        fi
         echo "Connecting iOS device..."
         echo "Transport: $MEDIA_TRANSPORT_LABEL"
         echo "Device: $(udid_alias_label "$MEDIA_USB_UDID")"
@@ -684,14 +689,20 @@ run_media_backup() {
 
     local SOURCE_CANDIDATES=("$MOUNT_POINT/DCIM")
     if [ "$INCLUDE_PHOTODATA" -eq 1 ]; then
+        SOURCE_CANDIDATES+=("$MOUNT_POINT/PhotoData/Mutations")
+        SOURCE_CANDIDATES+=("$MOUNT_POINT/PhotoData/CPLAssets")
         SOURCE_CANDIDATES+=("$MOUNT_POINT/PhotoData/UBF/scopes/syndication/originals")
     fi
 
     local SOURCE_DIRS=()
+    local PHOTODATA_MISSING=0
     local dir
     for dir in "${SOURCE_CANDIDATES[@]}"; do
         if [ -d "$dir" ]; then
             SOURCE_DIRS+=("$dir")
+        elif [[ "$dir" == *PhotoData* ]]; then
+            PHOTODATA_MISSING=$((PHOTODATA_MISSING + 1))
+            log_msg debug "PhotoData source not found on device: $dir"
         fi
     done
 
@@ -701,9 +712,6 @@ run_media_backup() {
     fi
 
     echo "Preparing photo and video backup..."
-    if [ "$INCLUDE_PHOTODATA" -eq 0 ]; then
-        echo "Note: Using DCIM only (default). Use --include-photodata to include iOS PhotoData originals."
-    fi
     echo "Sources:"
     for dir in "${SOURCE_DIRS[@]}"; do
         echo " - $dir"
@@ -723,6 +731,25 @@ run_media_backup() {
     done < <(find "${SOURCE_DIRS[@]}" -type f -print0) > "$TMP_LIST"
 
     echo "$TOTAL_FILES files found."
+
+    if [ "$INCLUDE_PHOTODATA" -eq 1 ] && [ "$PHOTODATA_MISSING" -gt 0 ]; then
+        echo "Note: Some PhotoData directories were not found on this device."
+        echo "      This is normal — not all directories exist on every iOS version."
+    fi
+
+    local THUMB_DIR="$MOUNT_POINT/PhotoData/Thumbnails"
+    if [ -d "$THUMB_DIR" ]; then
+        local THUMB_COUNT=0
+        THUMB_COUNT="$(find "$THUMB_DIR" -type f 2>>"$ERROR_LOG" | wc -l)"
+        if [ "$THUMB_COUNT" -gt $((TOTAL_FILES * 3)) ]; then
+            echo ""
+            echo "Warning: The device has ~$THUMB_COUNT thumbnails but only $TOTAL_FILES full-size files."
+            echo "         This suggests 'Optimize iPhone Storage' is enabled for iCloud Photos."
+            echo "         Photos stored only in iCloud cannot be backed up via USB."
+            echo "         To include all photos: Settings > Apple ID > iCloud > Photos > 'Download and Keep Originals'"
+            printf 'Warning: Possible iCloud optimization detected. thumbnails=%s files=%s\n' "$THUMB_COUNT" "$TOTAL_FILES" >> "$ERROR_LOG"
+        fi
+    fi
 
     if [ "$TOTAL_FILES" -eq 0 ]; then
         echo "No files found."
@@ -791,7 +818,9 @@ run_media_backup() {
     echo " - Free space:     $FREE_HUMAN"
     echo " - Destination:          $DEST_DIR"
     echo " - Mode:               $MODE_LABEL"
-    echo " - Detection:          $DETECT_LABEL"
+    if [ "$BACKUP_MODE" != "full" ]; then
+        echo " - Detection:          $DETECT_LABEL"
+    fi
     echo " - Transport:          $MEDIA_TRANSPORT_LABEL"
     echo " - Error log:           $ERROR_LOG"
 
