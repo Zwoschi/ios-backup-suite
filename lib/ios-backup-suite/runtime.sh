@@ -79,6 +79,11 @@ release_run_lock() {
     fi
 }
 
+run_interruptible() {
+    "$@" &
+    wait $!
+}
+
 on_exit() {
     local code="$?"
     cleanup_tmp || true

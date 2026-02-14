@@ -35,7 +35,7 @@ ensure_device_encryption_mode() {
             fi
         fi
         echo "Enabling encrypted iOS device backup on device..."
-        idevicebackup2 -u "$udid" encryption on "$password" >>"$ERROR_LOG" 2>&1 || {
+        run_interruptible idevicebackup2 -u "$udid" encryption on "$password" >>"$ERROR_LOG" 2>&1 || {
             echo "Error: Failed to enable encrypted backup on device."
             exit 1
         }
@@ -58,7 +58,7 @@ ensure_device_encryption_mode() {
             fi
         fi
         echo "Disabling encrypted iOS device backup on device..."
-        idevicebackup2 -u "$udid" encryption off "$password" >>"$ERROR_LOG" 2>&1 || {
+        run_interruptible idevicebackup2 -u "$udid" encryption off "$password" >>"$ERROR_LOG" 2>&1 || {
             echo "Error: Failed to disable backup encryption on device."
             exit 1
         }
@@ -158,6 +158,7 @@ run_ios_device_backup() {
     fi
 
     validate_udid_value "$selected_udid"
+    require_device_unlocked "$selected_udid"
 
     device_name="$(ideviceinfo -u "$selected_udid" -k DeviceName 2>>"$ERROR_LOG" || echo "Unknown iOS device")"
     backup_dir="$backup_root/$selected_udid"
@@ -227,10 +228,10 @@ run_ios_device_backup() {
         fi
         mkdir -p "$backup_dir"
         echo "Starting full iOS device backup..."
-        idevicebackup2 -u "$selected_udid" backup --full "$backup_dir" 2>>"$ERROR_LOG"
+        run_interruptible idevicebackup2 -u "$selected_udid" backup --full "$backup_dir" 2>>"$ERROR_LOG"
     else
         echo "Starting incremental iOS device backup update..."
-        idevicebackup2 -u "$selected_udid" backup "$backup_dir" 2>>"$ERROR_LOG"
+        run_interruptible idevicebackup2 -u "$selected_udid" backup "$backup_dir" 2>>"$ERROR_LOG"
     fi
 
     echo "$IPHONE_ENCRYPTION_MODE" > "$mode_file"
@@ -368,6 +369,8 @@ run_ios_device_restore() {
         exit 1
     fi
 
+    require_device_unlocked "$selected_udid"
+
     device_name="$(ideviceinfo -u "$selected_udid" -k DeviceName 2>>"$ERROR_LOG" || echo "Unknown iOS device")"
     echo "Selected iOS device: $device_name"
     selected_alias="$(udid_alias_get "$selected_udid" 2>/dev/null || true)"
@@ -394,9 +397,9 @@ run_ios_device_restore() {
 
     echo "Starting iOS device restore..."
     if [ -n "${IPHONE_BACKUP_PASSWORD:-}" ]; then
-        idevicebackup2 -u "$selected_udid" restore --password "$IPHONE_BACKUP_PASSWORD" "$restore_dir" 2>>"$ERROR_LOG"
+        run_interruptible idevicebackup2 -u "$selected_udid" restore --password "$IPHONE_BACKUP_PASSWORD" "$restore_dir" 2>>"$ERROR_LOG"
     else
-        idevicebackup2 -u "$selected_udid" restore "$restore_dir" 2>>"$ERROR_LOG"
+        run_interruptible idevicebackup2 -u "$selected_udid" restore "$restore_dir" 2>>"$ERROR_LOG"
     fi
 
     echo "iOS device restore completed."

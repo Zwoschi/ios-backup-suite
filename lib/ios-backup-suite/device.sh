@@ -12,6 +12,30 @@ print_device_connection_help() {
     echo " - Linux permissions: ensure usbmuxd service is running and user has USB access."
 }
 
+require_device_unlocked() {
+    local udid="$1"
+    local answer=""
+    local test_result=""
+
+    while true; do
+        test_result="$(ideviceinfo -u "$udid" -q com.apple.disk_usage -k TotalDataCapacity 2>/dev/null || true)"
+        if [ -n "$test_result" ]; then
+            return 0
+        fi
+
+        echo "iOS device appears to be locked. Please unlock it to continue."
+        if [ "$AUTO_YES" -eq 1 ]; then
+            echo "Error: Device must be unlocked for backup operations."
+            exit 1
+        fi
+        read -r -p "Press Enter after unlocking (or type q to cancel): " answer
+        if [ "$answer" = "q" ] || [ "$answer" = "Q" ]; then
+            echo "Operation canceled."
+            exit 1
+        fi
+    done
+}
+
 require_single_usb_device() {
     local purpose="$1"
     local devices=()
