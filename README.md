@@ -12,7 +12,7 @@ Creator: `Zwoschi`
 - Saved default destination for later runs
 - Three clear backup modes
 - Optional source scope selection (`dcim` or `all`)
-- Preflight expected-copy-size check with low-space policy
+- Preflight disk space check with low-space policy (media and iOS device backups)
 - Timestamped run logs
 - Optional systemd user timer for unattended runs
 
@@ -98,6 +98,7 @@ chmod +x bin/ios-backup-suite
 --include-photodata
 
 # iOS device mode (--backup-kind iphone)
+-d, --dest PATH             Backup root directory (default ~/Backups/iOSDeviceBackups)
 --iphone-mode MODE          (full|update|restore)
 --iphone-encryption MODE    (encrypted|unencrypted)
 --udid ID                   (optional device selector: UDID or alias)
@@ -133,7 +134,7 @@ At startup, select backup kind first:
 Path handling:
 
 - `Media`: asks for destination path and suggests the last used path.
-- `iOS device`: uses fixed backup root `~/Backups/iOSDeviceBackups` and stores each device in `~/Backups/iOSDeviceBackups/<UDID>/`.
+- `iOS device`: asks for backup root directory and suggests the last used path (default `~/Backups/iOSDeviceBackups`). Each device is stored in `<backup_root>/<UDID>/`.
 
 ## Mode Overview
 
@@ -170,10 +171,13 @@ When running interactively, selection follows this sequence:
 - Format handling (keep originals or `--convert-compatible`)
 - Start confirmation
 3. For `iOS device`:
+- Backup directory (pre-filled with last-used or default path, tab-completion supported)
 - iOS device mode (`full`, `update` or `restore`)
 - For `full/update`: encryption (`encrypted` or `unencrypted`)
 - Option: UDID alias management (set/rename) in interactive runs
+- Device unlock check (prompts to unlock if device is locked)
 - USB safety rule: exactly one iOS device must be connected (if multiple are connected, a warning is shown and the script re-checks after disconnecting extras)
+- Disk space pre-flight check (warns if host storage may be insufficient)
 - For `full/update`: start backup
 - For `restore`: start restore
 
@@ -221,6 +225,9 @@ iOS device mode (`--backup-kind iphone`):
 ```bash
 # iOS device full backup (encrypted)
 ./bin/ios-backup-suite --backup-kind iphone --iphone-mode full --iphone-encryption encrypted
+
+# iOS device full backup to custom directory
+./bin/ios-backup-suite --backup-kind iphone --iphone-mode full --iphone-encryption encrypted --dest /mnt/backup/iphone
 
 # iOS device backup update (incremental)
 ./bin/ios-backup-suite --backup-kind iphone --iphone-mode update --iphone-encryption encrypted
@@ -332,6 +339,9 @@ If storage fills during copy, script logs a dedicated low-space abort message an
   - Run `idevicepair validate` and if needed `idevicepair pair`.
   - Check `idevice_id -l`.
   - Ensure `usbmuxd` is running and USB permissions are correct.
+- `iOS device appears to be locked.`
+  - Unlock the iOS device (enter passcode or use Face ID/Touch ID).
+  - The script will re-check automatically after you press Enter.
 - `Error: Failed to mount iOS device.`
   - Verify `ifuse` and `fuse3` are installed.
   - Try a custom mount point via `--mount-point /tmp/ios_device_mount`.

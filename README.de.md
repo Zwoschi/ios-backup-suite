@@ -12,7 +12,7 @@ Ersteller: `Zwoschi`
 - Gespeicherter Standard-Zielordner fuer Folgelaeufe
 - Drei klare Backup-Modi
 - Optionale Quellbereich-Auswahl (`dcim` oder `all`)
-- Preflight-Schaetzung der zu kopierenden Datenmenge mit Low-Space-Policy
+- Preflight-Speicherplatzpruefung mit Low-Space-Policy (Media- und iOS device-Backups)
 - Logdateien pro Lauf mit Zeitstempel
 - Optionaler `systemd` User-Timer fuer unbeaufsichtigte Laeufe
 
@@ -97,6 +97,7 @@ chmod +x bin/ios-backup-suite
 --include-photodata
 
 # iOS device-Modus (--backup-kind iphone)
+-d, --dest PATH             Backup-Stammverzeichnis (Standard ~/Backups/iOSDeviceBackups)
 --iphone-mode MODE          (full|update|restore)
 --iphone-encryption MODE    (encrypted|unencrypted)
 --udid ID                   (optionale Geraeteauswahl: UDID oder Alias)
@@ -132,7 +133,7 @@ Beim Start erfolgt zuerst die Auswahl des Backup-Typs:
 Pfadlogik:
 
 - `Media`: fragt Zielpfad ab und schlaegt den zuletzt genutzten Pfad vor.
-- `iOS device`: nutzt den festen Backup-Stammordner `~/Backups/iOSDeviceBackups` und legt pro Geraet `~/Backups/iOSDeviceBackups/<UDID>/` an.
+- `iOS device`: fragt Backup-Stammordner ab und schlaegt den zuletzt genutzten Pfad vor (Standard `~/Backups/iOSDeviceBackups`). Jedes Geraet wird unter `<Backup-Stammordner>/<UDID>/` gespeichert.
 
 ## Modus-Uebersicht
 
@@ -169,10 +170,13 @@ Im interaktiven Lauf erfolgt die Auswahl in dieser Reihenfolge:
 - Formatbehandlung (Original behalten oder `--convert-compatible`)
 - Startbestaetigung
 3. Fuer `iOS device`:
+- Backup-Verzeichnis (vorausgefuellt mit zuletzt genutztem oder Standard-Pfad, Tab-Vervollstaendigung unterstuetzt)
 - iOS device-Modus (`full`, `update` oder `restore`)
 - Bei `full/update`: Verschluesselung (`encrypted` oder `unencrypted`)
 - Option: UDID-Alias-Verwaltung (setzen/umbenennen) im interaktiven Lauf
+- Entsperrpruefung (fordert zum Entsperren auf, wenn das Geraet gesperrt ist)
 - USB-Sicherheitsregel: Es muss genau ein iOS device angeschlossen sein (bei mehreren: Warnung, nach Abstecken erneute Pruefung)
+- Speicherplatz-Vorabpruefung (warnt, wenn der Host-Speicher moeglicherweise nicht ausreicht)
 - Bei `full/update`: Backup-Start
 - Bei `restore`: Restore-Start
 
@@ -220,6 +224,9 @@ iOS device-Modus (`--backup-kind iphone`):
 ```bash
 # iOS device Vollbackup (verschluesselt)
 ./bin/ios-backup-suite --backup-kind iphone --iphone-mode full --iphone-encryption encrypted
+
+# iOS device Vollbackup in benutzerdefiniertes Verzeichnis
+./bin/ios-backup-suite --backup-kind iphone --iphone-mode full --iphone-encryption encrypted --dest /mnt/backup/iphone
 
 # iOS device Backup-Aktualisierung (inkrementell)
 ./bin/ios-backup-suite --backup-kind iphone --iphone-mode update --iphone-encryption encrypted
@@ -331,6 +338,9 @@ Wenn waehrend des Kopierens der Speicherplatz ausgeht, wird ein eigener Low-Spac
   - `idevicepair validate` ausfuehren und falls noetig `idevicepair pair`.
   - `idevice_id -l` pruefen.
   - Sicherstellen, dass `usbmuxd` laeuft und USB-Rechte korrekt sind.
+- `iOS device appears to be locked.`
+  - iOS device entsperren (Code eingeben oder Face ID/Touch ID verwenden).
+  - Das Script prueft nach Druecken von Enter automatisch erneut.
 - `Error: Failed to mount iOS device.`
   - Pruefen, ob `ifuse` und `fuse3` installiert sind.
   - Optional einen eigenen Mount-Pfad setzen: `--mount-point /tmp/ios_device_mount`.
