@@ -1,11 +1,13 @@
 # shellcheck shell=bash
-# runtime.sh — runtime lifecycle: paths, file locking, exit handler, copy failure
+# shellcheck disable=SC2034
+# runtime.sh - runtime lifecycle and locking
 
 cleanup_tmp() { :; }
 unmount_ios_device() { :; }
 
 init_runtime_paths() {
     local fallback_log_dir=""
+
     if ! mkdir -p "$CONFIG_DIR" "$LOG_DIR" >/dev/null 2>&1; then
         CONFIG_DIR="/tmp/$APP_NAME"
         LOG_DIR="/tmp/$APP_NAME/logs"
@@ -13,26 +15,22 @@ init_runtime_paths() {
         DEVICE_BACKUP_ROOT_FILE="$CONFIG_DIR/device_backup_root.txt"
         UDID_ALIAS_FILE="$CONFIG_DIR/udid_aliases.tsv"
         mkdir -p "$CONFIG_DIR" "$LOG_DIR"
-        echo "Warning: HOME config path is not writable. Falling back to /tmp."
+        echo "Warning: Config directory under HOME is not writable."
+        echo "Warning: Using temporary paths under /tmp (settings are not persistent)."
     fi
 
     TIMESTAMP="$(date +%Y-%m-%d_%H-%M-%S)"
-    if [ -n "$CLI_LOG_FILE" ]; then
-        ERROR_LOG="$CLI_LOG_FILE"
-        mkdir -p "$(dirname "$ERROR_LOG")" >/dev/null 2>&1 || true
-    else
-        ERROR_LOG="$LOG_DIR/backup_${TIMESTAMP}.log"
-    fi
+    ERROR_LOG="$LOG_DIR/backup_${TIMESTAMP}.log"
 
     if ! touch "$ERROR_LOG" >/dev/null 2>&1; then
         fallback_log_dir="/tmp/$APP_NAME/logs"
         mkdir -p "$fallback_log_dir" >/dev/null 2>&1 || true
         ERROR_LOG="$fallback_log_dir/backup_${TIMESTAMP}.log"
         if ! touch "$ERROR_LOG" >/dev/null 2>&1; then
-            echo "Error: Unable to create log file at configured path or fallback path."
+            echo "Error: Unable to create log file."
             exit 1
         fi
-        echo "Warning: Log path not writable. Falling back to $ERROR_LOG."
+        echo "Warning: Default log path is not writable. Using: $ERROR_LOG"
     fi
 
     LOCK_FILE="$CONFIG_DIR/.run.lock"
@@ -41,8 +39,10 @@ init_runtime_paths() {
 acquire_run_lock() {
     local fallback_dir=""
     local fallback_lock=""
+
     if ! command -v flock >/dev/null 2>&1; then
-        handle_missing_dependencies flock
+        echo "Error: Missing required command: flock"
+        exit 1
     fi
 
     if ! ( : >>"$LOCK_FILE" ) 2>/dev/null; then
@@ -51,12 +51,12 @@ acquire_run_lock() {
         mkdir -p "$fallback_dir" >/dev/null 2>&1 || true
 
         if ! ( : >>"$fallback_lock" ) 2>/dev/null; then
-            echo "Error: Unable to create lock file '$LOCK_FILE' (fallback '$fallback_lock' also failed)."
+            echo "Error: Unable to create lock file '$LOCK_FILE'."
             exit 1
         fi
 
         LOCK_FILE="$fallback_lock"
-        echo "Warning: Lock file path not writable. Falling back to $LOCK_FILE."
+        echo "Warning: Default lock path is not writable. Using: $LOCK_FILE"
     fi
 
     exec 9>>"$LOCK_FILE"
@@ -68,6 +68,7 @@ acquire_run_lock() {
     fi
 
     echo "Error: Another backup run is already active."
+    echo "Close the other run first, then try again."
     exit 1
 }
 
@@ -79,9 +80,66 @@ release_run_lock() {
     fi
 }
 
+terminate_interruptible_child() {
+    local child_pid="$1"
+    local was_paused="${2:-0}"
+    local i=0
+
+    if [ "$was_paused" -eq 1 ]; then
+        # A stopped process will not react to TERM until it is continued.
+        kill -CONT "$child_pid" 2>/dev/null || true
+    fi
+
+    kill "$child_pid" 2>/dev/null || true
+
+    for ((i = 0; i < 20; i++)); do
+        if ! kill -0 "$child_pid" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+
+    kill -KILL "$child_pid" 2>/dev/null || true
+    return 0
+}
+
 run_interruptible() {
+    local child_pid=""
+    local answer=""
+    local paused=0
+
     "$@" &
-    wait $!
+    child_pid=$!
+
+    if [ -t 0 ] && [ -r /dev/tty ]; then
+        echo "Transfer controls: type 'p' + Enter to pause/resume, 'q' + Enter to cancel."
+        while kill -0 "$child_pid" 2>/dev/null; do
+            if read -r -t 0.2 answer < /dev/tty; then
+                case "$answer" in
+                    p|P)
+                        if [ "$paused" -eq 0 ]; then
+                            kill -STOP "$child_pid" 2>/dev/null || true
+                            paused=1
+                            echo "Transfer paused. Type 'p' + Enter to resume, or 'q' + Enter to cancel."
+                        else
+                            kill -CONT "$child_pid" 2>/dev/null || true
+                            paused=0
+                            echo "Transfer resumed."
+                        fi
+                        ;;
+                    q|Q)
+                        terminate_interruptible_child "$child_pid" "$paused"
+                        wait "$child_pid" 2>/dev/null || true
+                        echo "Operation canceled by user."
+                        echo "To continue, start the same operation again."
+                        return 130
+                        ;;
+                esac
+            fi
+        done
+    fi
+
+    wait "$child_pid"
 }
 
 on_exit() {
@@ -89,25 +147,5 @@ on_exit() {
     cleanup_tmp || true
     unmount_ios_device || true
     release_run_lock || true
-    if [ "$JSON_OUTPUT" -eq 1 ]; then
-        emit_json_status "$code"
-    fi
     exit "$code"
-}
-
-handle_copy_failure() {
-    local src="$1"
-    local target="$2"
-    local needed_bytes="${3:-0}"
-    local free_now=0
-
-    ERROR_COUNT=$((ERROR_COUNT + 1))
-
-    free_now="$(df -PB1 "$DEST_DIR" | awk 'NR==2 {print $4}')"
-    if [ -n "$free_now" ] && [ "$free_now" -lt "$needed_bytes" ]; then
-        DISK_FULL_ABORTED=1
-        printf 'Error: Aborting due to insufficient disk space during backup. src=%s target=%s required=%s available=%s\n' \
-            "$src" "$target" "$(human_bytes "$needed_bytes")" "$(human_bytes "$free_now")" >> "$ERROR_LOG"
-        echo "Error: Disk space ran out during backup. Stopping run."
-    fi
 }

@@ -1,25 +1,27 @@
 # shellcheck shell=bash
-# deps.sh — dependency detection, installation, and unmount command selection
+# shellcheck disable=SC2034
+# deps.sh - dependency detection and optional install helpers
+
+UNMOUNT_CMD=""
+UNMOUNT_ARGS=()
 
 _IBS_PKG_MGR=""
 _IBS_INSTALL_PKGS=()
 _IBS_INSTALL_CMD=""
 
-print_required_install_hint() {
-    local missing=("$@")
-    local cmd=""
-    echo "Error: Missing required commands: ${missing[*]}"
-    echo "Installation hint for required tools:"
-
-    cmd="$(build_install_command_for_missing "${missing[@]}")"
-    if [ -n "$cmd" ]; then
-        echo "  $cmd"
-        if command -v brew >/dev/null 2>&1; then
-            echo "  Note: FUSE may require separate setup on macOS."
-        fi
-    else
-        echo "  Please install the missing programs via your distribution package manager."
+_root_exec() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+        return $?
     fi
+
+    if command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+        return $?
+    fi
+
+    echo "Error: Root privileges are required to install missing tools, but 'sudo' is not available."
+    return 1
 }
 
 build_install_command_for_missing() {
@@ -30,32 +32,21 @@ build_install_command_for_missing() {
     local need_ffmpeg=0
     local need_exiftool=0
     local need_util_linux=0
-    local cmd=""
     local packages=()
+    local cmd=""
+    local c=""
 
     _IBS_PKG_MGR=""
     _IBS_INSTALL_PKGS=()
 
     for c in "${missing[@]}"; do
         case "$c" in
-            ifuse)
-                need_ifuse=1
-                ;;
-            idevicebackup2|idevice_id|ideviceinfo)
-                need_imobile=1
-                ;;
-            fusermount|fusermount3)
-                need_fuse=1
-                ;;
-            ffprobe|ffmpeg)
-                need_ffmpeg=1
-                ;;
-            exiftool)
-                need_exiftool=1
-                ;;
-            flock)
-                need_util_linux=1
-                ;;
+            ifuse) need_ifuse=1 ;;
+            idevicebackup2|idevice_id|ideviceinfo|idevicepair) need_imobile=1 ;;
+            fusermount|fusermount3) need_fuse=1 ;;
+            ffprobe|ffmpeg) need_ffmpeg=1 ;;
+            exiftool) need_exiftool=1 ;;
+            flock) need_util_linux=1 ;;
         esac
     done
 
@@ -67,9 +58,16 @@ build_install_command_for_missing() {
         [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
         [ "$need_exiftool" -eq 1 ] && packages+=("libimage-exiftool-perl")
         [ "$need_util_linux" -eq 1 ] && packages+=("util-linux")
-        if [ "${#packages[@]}" -gt 0 ]; then
-            cmd="sudo apt-get update && sudo apt-get install -y ${packages[*]}"
-        fi
+        [ "${#packages[@]}" -gt 0 ] && cmd="sudo apt-get update && sudo apt-get install -y ${packages[*]}"
+    elif command -v apt >/dev/null 2>&1; then
+        _IBS_PKG_MGR="apt"
+        [ "$need_ifuse" -eq 1 ] && packages+=("ifuse")
+        [ "$need_imobile" -eq 1 ] && packages+=("libimobiledevice-utils")
+        [ "$need_fuse" -eq 1 ] && packages+=("fuse3")
+        [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
+        [ "$need_exiftool" -eq 1 ] && packages+=("libimage-exiftool-perl")
+        [ "$need_util_linux" -eq 1 ] && packages+=("util-linux")
+        [ "${#packages[@]}" -gt 0 ] && cmd="sudo apt update && sudo apt install -y ${packages[*]}"
     elif command -v dnf >/dev/null 2>&1; then
         _IBS_PKG_MGR="dnf"
         [ "$need_ifuse" -eq 1 ] && packages+=("ifuse")
@@ -78,9 +76,7 @@ build_install_command_for_missing() {
         [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
         [ "$need_exiftool" -eq 1 ] && packages+=("perl-Image-ExifTool")
         [ "$need_util_linux" -eq 1 ] && packages+=("util-linux")
-        if [ "${#packages[@]}" -gt 0 ]; then
-            cmd="sudo dnf install -y ${packages[*]}"
-        fi
+        [ "${#packages[@]}" -gt 0 ] && cmd="sudo dnf install -y ${packages[*]}"
     elif command -v pacman >/dev/null 2>&1; then
         _IBS_PKG_MGR="pacman"
         [ "$need_ifuse" -eq 1 ] && packages+=("ifuse")
@@ -89,9 +85,7 @@ build_install_command_for_missing() {
         [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
         [ "$need_exiftool" -eq 1 ] && packages+=("perl-image-exiftool")
         [ "$need_util_linux" -eq 1 ] && packages+=("util-linux")
-        if [ "${#packages[@]}" -gt 0 ]; then
-            cmd="sudo pacman -S --needed ${packages[*]}"
-        fi
+        [ "${#packages[@]}" -gt 0 ] && cmd="sudo pacman -S --needed ${packages[*]}"
     elif command -v zypper >/dev/null 2>&1; then
         _IBS_PKG_MGR="zypper"
         [ "$need_ifuse" -eq 1 ] && packages+=("ifuse")
@@ -100,18 +94,7 @@ build_install_command_for_missing() {
         [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
         [ "$need_exiftool" -eq 1 ] && packages+=("exiftool")
         [ "$need_util_linux" -eq 1 ] && packages+=("util-linux")
-        if [ "${#packages[@]}" -gt 0 ]; then
-            cmd="sudo zypper install -y ${packages[*]}"
-        fi
-    elif command -v brew >/dev/null 2>&1; then
-        _IBS_PKG_MGR="brew"
-        [ "$need_ifuse" -eq 1 ] && packages+=("ifuse")
-        [ "$need_imobile" -eq 1 ] && packages+=("libimobiledevice")
-        [ "$need_ffmpeg" -eq 1 ] && packages+=("ffmpeg")
-        [ "$need_exiftool" -eq 1 ] && packages+=("exiftool")
-        if [ "${#packages[@]}" -gt 0 ]; then
-            cmd="brew install ${packages[*]}"
-        fi
+        [ "${#packages[@]}" -gt 0 ] && cmd="sudo zypper install -y ${packages[*]}"
     fi
 
     _IBS_INSTALL_PKGS=("${packages[@]}")
@@ -123,29 +106,31 @@ _run_install_command() {
     local mgr="$1"
     shift
     case "$mgr" in
-        apt-get) sudo apt-get update && sudo apt-get install -y "$@" ;;
-        dnf)     sudo dnf install -y "$@" ;;
-        pacman)  sudo pacman -S --needed --noconfirm "$@" ;;
-        zypper)  sudo zypper install -y "$@" ;;
-        brew)    brew install "$@" ;;
+        apt-get) _root_exec apt-get update && _root_exec apt-get install -y "$@" ;;
+        apt)     _root_exec apt update && _root_exec apt install -y "$@" ;;
+        dnf)     _root_exec dnf install -y "$@" ;;
+        pacman)  _root_exec pacman -S --needed --noconfirm "$@" ;;
+        zypper)  _root_exec zypper install -y "$@" ;;
         *)       return 1 ;;
     esac
 }
 
 _verify_commands_installed() {
-    hash -r 2>/dev/null || true
     local still_missing=()
-    local c
+    local c=""
+
+    hash -r 2>/dev/null || true
     for c in "$@"; do
         if ! command -v "$c" >/dev/null 2>&1; then
             still_missing+=("$c")
         fi
     done
+
     if [ "${#still_missing[@]}" -eq 0 ]; then
-        echo "Dependencies installed successfully."
         return 0
     fi
-    echo "Automatic installation finished, but some commands are still missing: ${still_missing[*]}"
+
+    echo "Still missing after installation: ${still_missing[*]}"
     return 1
 }
 
@@ -154,55 +139,33 @@ handle_missing_dependencies() {
     local cmd=""
     local answer=""
 
-    echo "Error: Missing required commands: ${missing[*]}"
+    echo "Error: Required tools are missing: ${missing[*]}"
     build_install_command_for_missing "${missing[@]}" >/dev/null
     cmd="$_IBS_INSTALL_CMD"
 
     if [ -z "$cmd" ]; then
-        print_required_install_hint "${missing[@]}"
+        echo "Automatic installation is not available for this system."
+        echo "Install the missing tools manually with your package manager."
         exit 1
     fi
 
-    if [ "$AUTO_YES" -eq 1 ]; then
-        if [ "$AUTO_INSTALL_DEPS" -eq 1 ]; then
-            if _run_install_command "$_IBS_PKG_MGR" "${_IBS_INSTALL_PKGS[@]}"; then
-                if _verify_commands_installed "${missing[@]}"; then
-                    return 0
-                fi
-                echo "Install command:"
-                echo "  $cmd"
-                exit 1
-            fi
-            echo "Automatic installation failed."
-            echo "Install command:"
-            echo "  $cmd"
-            exit 1
-        fi
-        echo "Non-interactive run: automatic dependency installation is not attempted."
-        echo "Use --auto-install-deps with --yes to allow automatic install."
-        echo "Install command:"
-        echo "  $cmd"
-        exit 1
+    echo "Suggested install command:"
+    echo "  $cmd"
+
+    if ! read -r -p "Install missing tools automatically now? (requires root) [y/N]: " answer; then
+        answer="n"
     fi
 
-    read -r -p "Install missing dependencies automatically now? [y/N]: " answer
     if [[ "$answer" =~ ^[Yy]$ ]]; then
         if _run_install_command "$_IBS_PKG_MGR" "${_IBS_INSTALL_PKGS[@]}"; then
             if _verify_commands_installed "${missing[@]}"; then
+                echo "All required tools were installed successfully."
                 return 0
             fi
-            echo "Install command:"
-            echo "  $cmd"
-            exit 1
         fi
         echo "Automatic installation failed."
-        echo "Install command:"
-        echo "  $cmd"
-        exit 1
     fi
 
-    echo "Install command:"
-    echo "  $cmd"
     exit 1
 }
 
@@ -214,8 +177,51 @@ pick_unmount_cmd() {
         UNMOUNT_CMD="fusermount3"
         UNMOUNT_ARGS=(-u)
     else
-        echo "Error: Neither 'fusermount' nor 'fusermount3' found."
-        echo "Please install FUSE 3 tools (e.g. package 'fuse3')."
+        handle_missing_dependencies fusermount
+        if command -v fusermount >/dev/null 2>&1; then
+            UNMOUNT_CMD="fusermount"
+            UNMOUNT_ARGS=(-u)
+        elif command -v fusermount3 >/dev/null 2>&1; then
+            UNMOUNT_CMD="fusermount3"
+            UNMOUNT_ARGS=(-u)
+        else
+            echo "Error: FUSE unmount tool not found ('fusermount' or 'fusermount3')."
+            exit 1
+        fi
+    fi
+}
+
+ensure_commands_available() {
+    local required=("$@")
+    local missing=()
+    local cmd=""
+
+    for cmd in "${required[@]}"; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            missing+=("$cmd")
+        fi
+    done
+
+    if [ "${#missing[@]}" -gt 0 ]; then
+        handle_missing_dependencies "${missing[@]}"
+    fi
+}
+
+ensure_linux_only() {
+    local kernel=""
+
+    kernel="$(uname -s 2>/dev/null || true)"
+    if [ "$kernel" != "Linux" ]; then
+        echo "Error: This program currently supports Linux only."
+        echo "Detected platform: ${kernel:-unknown}"
         exit 1
     fi
+}
+
+ensure_all_dependencies_loaded() {
+    ensure_commands_available \
+        flock ifuse idevice_id ideviceinfo idevicebackup2 exiftool ffmpeg ffprobe \
+        find mountpoint stat sort mktemp sha256sum awk touch cp df dirname basename \
+        date sed mkdir rm du mv
+    pick_unmount_cmd
 }

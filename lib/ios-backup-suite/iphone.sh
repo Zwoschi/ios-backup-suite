@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# iphone.sh — iPhone backup, restore, and encryption management
+# iphone.sh - interactive iOS device backup and restore workflow
 
 ensure_device_encryption_mode() {
     local udid="$1"
@@ -14,184 +14,197 @@ ensure_device_encryption_mode() {
         if is_true_word "$current"; then
             return 0
         fi
-        if [ "$AUTO_YES" -eq 1 ]; then
-            password="${IPHONE_BACKUP_PASSWORD:-}"
-            if [ -z "$password" ]; then
-                echo "Error: Encryption requires IPHONE_BACKUP_PASSWORD in non-interactive mode."
-                exit 1
-            fi
-        else
+
+        password="${IPHONE_BACKUP_PASSWORD:-}"
+        if [ -z "$password" ]; then
             while true; do
                 read -r -s -p "Set backup password: " password
                 echo ""
                 if [ -z "$password" ]; then
-                    echo "Password must not be empty. Try again."
+                    echo "Password must not be empty."
                     continue
                 fi
+
                 read -r -s -p "Confirm backup password: " password_confirm
                 echo ""
                 if [ "$password" != "$password_confirm" ]; then
-                    echo "Passwords do not match. Try again."
+                    echo "Passwords do not match."
                     continue
                 fi
                 break
             done
         fi
-        echo "Enabling encrypted iOS device backup on device..."
+
+        echo "Enabling encrypted backup on device..."
         run_interruptible idevicebackup2 -u "$udid" encryption on "$password" >>"$ERROR_LOG" 2>&1 || {
-            echo "Error: Failed to enable encrypted backup on device."
+            log_error "Failed to enable encrypted backup on device."
             exit 1
         }
     else
         if ! is_true_word "$current"; then
             return 0
         fi
-        if [ "$AUTO_YES" -eq 1 ]; then
-            password="${IPHONE_BACKUP_PASSWORD:-}"
-            if [ -z "$password" ]; then
-                echo "Error: Disabling encryption requires IPHONE_BACKUP_PASSWORD in non-interactive mode."
-                exit 1
-            fi
-        else
+
+        password="${IPHONE_BACKUP_PASSWORD:-}"
+        if [ -z "$password" ]; then
             while true; do
                 read -r -s -p "Current backup password to disable encryption: " password
                 echo ""
-                if [ -n "$password" ]; then
-                    break
-                fi
-                echo "Password must not be empty. Try again."
+                [ -n "$password" ] && break
+                echo "Password must not be empty."
             done
         fi
-        echo "Disabling encrypted iOS device backup on device..."
+
+        echo "Disabling encrypted backup on device..."
         run_interruptible idevicebackup2 -u "$udid" encryption off "$password" >>"$ERROR_LOG" 2>&1 || {
-            echo "Error: Failed to disable backup encryption on device."
+            log_error "Failed to disable backup encryption on device."
             exit 1
         }
     fi
 }
 
-# ---- Wizard step functions (return 0=forward, 1=back) ----
-
 _step_iphone_backup_dir() {
+    local backup_root=""
+    local backup_root_input=""
+
     if [ -f "$DEVICE_BACKUP_ROOT_FILE" ]; then
         backup_root="$(sed -n '1p' "$DEVICE_BACKUP_ROOT_FILE")"
     else
         backup_root="$DEVICE_BACKUP_ROOT_DEFAULT"
     fi
+    backup_root="$(expand_user_path "$backup_root")"
 
-    if [ -n "$CLI_DEST_DIR" ]; then
-        backup_root="$CLI_DEST_DIR"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        : # use saved or default backup_root
-    else
-        local backup_root_input=""
-        echo ""
-        read -r -e -i "$backup_root" -p "Backup directory (b=back): " backup_root_input
-        if is_back_request "${backup_root_input:-}"; then
-            return 1
-        fi
-        backup_root="${backup_root_input:-$backup_root}"
+    echo ""
+    read -r -e -i "$backup_root" -p "Backup directory (b=back): " backup_root_input
+    if is_back_request "${backup_root_input:-}"; then
+        return 1
     fi
-    backup_root="${backup_root%/}"
+
+    BACKUP_ROOT="${backup_root_input:-$backup_root}"
+    BACKUP_ROOT="${BACKUP_ROOT%/}"
+    BACKUP_ROOT="$(expand_user_path "$BACKUP_ROOT")"
 
     map_backup_kind "iphone"
-    SUMMARY_BACKUP_KIND="iphone"
     return 0
 }
 
 _step_iphone_device_mode() {
-    if [ -n "$CLI_IPHONE_MODE" ]; then
-        map_iphone_mode "$CLI_IPHONE_MODE"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        map_iphone_mode "update"
-    else
+    local input=""
+
+    while true; do
         echo ""
         echo "Select iOS device mode:"
-        echo "  1) Full backup (replaces old backup for this iOS device)"
-        echo "  2) Backup update (incremental)"
-        echo "  3) Restore from an existing backup set"
-        read -r -p "Please choose [1/2/3/b, default 2]: " IPHONE_MODE_INPUT
-        if is_back_request "${IPHONE_MODE_INPUT:-}"; then
+        echo "  1) Full backup (create/replace local backup set)"
+        echo "  2) Backup update (incremental, requires existing full backup)"
+        echo "  3) Restore from local backup set"
+
+        read_choice "Choose [1/2/3] (Enter=2, b=back): " "2" input
+        if is_back_request "$input"; then
             return 1
         fi
-        IPHONE_MODE_INPUT=${IPHONE_MODE_INPUT:-2}
-        map_iphone_mode "$IPHONE_MODE_INPUT"
-    fi
-    return 0
+
+        case "$input" in
+            1|2|3)
+                map_iphone_mode "$input"
+                return 0
+                ;;
+            *)
+                echo "Invalid selection. Please enter 1, 2, 3, or b."
+                ;;
+        esac
+    done
 }
 
 _step_iphone_encryption() {
-    if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-        map_iphone_encryption "$CLI_IPHONE_ENCRYPTION"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        map_iphone_encryption "encrypted"
-    else
+    local input=""
+
+    while true; do
         echo ""
-        echo "Select iOS device backup encryption:"
-        echo "  1) Encrypted (recommended)"
-        echo "  2) Unencrypted"
-        read -r -p "Please choose [1/2/b, default 1]: " IPHONE_ENC_INPUT
-        if is_back_request "${IPHONE_ENC_INPUT:-}"; then
+        echo "Select iOS backup encryption:"
+        echo "  1) Encrypted (recommended, protects sensitive data)"
+        echo "  2) Unencrypted (faster, less secure)"
+
+        read_choice "Choose [1/2] (Enter=1, b=back): " "1" input
+        if is_back_request "$input"; then
             return 1
         fi
-        IPHONE_ENC_INPUT=${IPHONE_ENC_INPUT:-1}
-        map_iphone_encryption "$IPHONE_ENC_INPUT"
-    fi
-    return 0
+
+        case "$input" in
+            1|2)
+                map_iphone_encryption "$input"
+                return 0
+                ;;
+            *)
+                echo "Invalid selection. Please enter 1, 2, or b."
+                ;;
+        esac
+    done
 }
 
 run_ios_device_backup() {
-    local required=(idevicebackup2 idevice_id ideviceinfo mkdir rm sed find date)
+    local required=(idevicebackup2 idevice_id ideviceinfo mkdir rm sed find date du)
     local missing=()
     local cmd=""
+
     local devices=()
+    local line=""
+    local dev=""
     local selected_udid=""
+    local selected_alias=""
     local device_name=""
-    local backup_root=""
+
     local backup_dir=""
     local mode_file=""
     local existing_mode=""
     local known_mode=0
-    local selected_alias=""
+
+    local device_total=""
+    local device_avail=""
+    local device_used=0
+    local host_df_target=""
+    local host_free=0
+    local estimated_bytes=0
+    local estimated_human=""
+    local host_free_human=""
+    local existing_backup_size=0
+
+    local wizard_state="backup_dir"
 
     for cmd in "${required[@]}"; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             missing+=("$cmd")
         fi
     done
-
     if [ "${#missing[@]}" -gt 0 ]; then
         handle_missing_dependencies "${missing[@]}"
     fi
 
-    local wizard_state="backup_dir"
     while true; do
         case "$wizard_state" in
             backup_dir)
                 if _step_iphone_backup_dir; then
                     wizard_state="device_mode"
                 else
-                    return 42  # back to backup-kind
-                fi ;;
+                    return 42
+                fi
+                ;;
             device_mode)
                 if _step_iphone_device_mode; then
                     if [ "$IPHONE_BACKUP_MODE" = "restore" ]; then
-                        if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-                            echo "Error: --iphone-encryption cannot be combined with restore mode."
-                            exit 1
-                        fi
                         run_ios_device_restore
                     fi
                     wizard_state="encryption"
                 else
                     wizard_state="backup_dir"
-                fi ;;
+                fi
+                ;;
             encryption)
                 if _step_iphone_encryption; then
-                    break  # wizard done
+                    break
                 else
                     wizard_state="device_mode"
-                fi ;;
+                fi
+                ;;
         esac
     done
 
@@ -199,55 +212,39 @@ run_ios_device_backup() {
         [ -n "$line" ] && devices+=("$line")
     done < <(idevice_id -l 2>>"$ERROR_LOG" || true)
 
-    if [ "$AUTO_YES" -ne 1 ]; then
-        for dev in "${devices[@]}"; do
-            prompt_udid_alias_for_missing "$dev"
-        done
-        if [ "${#devices[@]}" -gt 0 ] && confirm_yes_no "Open UDID alias management?" 0; then
-            manage_udid_aliases_interactive "${devices[@]}"
-        fi
+    for dev in "${devices[@]}"; do
+        prompt_udid_alias_for_missing "$dev"
+    done
+    if [ "${#devices[@]}" -gt 0 ] && confirm_yes_no "Open device alias manager (optional)?" 0; then
+        manage_udid_aliases_interactive "${devices[@]}"
     fi
 
     selected_udid="$(require_single_usb_device "iOS device backup")"
-    if [ -n "$CLI_UDID" ]; then
-        validate_udid_value "$CLI_UDID"
-        if [ "$CLI_UDID" != "$selected_udid" ]; then
-            echo "Error: --udid '$CLI_UDID' does not match the only connected USB device '$selected_udid'."
-            exit 1
-        fi
-    fi
-
     validate_udid_value "$selected_udid"
     require_device_unlocked "$selected_udid"
 
     device_name="$(ideviceinfo -u "$selected_udid" -k DeviceName 2>>"$ERROR_LOG" || echo "Unknown iOS device")"
-    backup_dir="$backup_root/$selected_udid"
-    mode_file="$backup_root/.${selected_udid}.mode"
+    backup_dir="$BACKUP_ROOT/$selected_udid"
+    mode_file="$BACKUP_ROOT/.${selected_udid}.mode"
 
     echo "Selected iOS device: $device_name"
     selected_alias="$(udid_alias_get "$selected_udid" 2>/dev/null || true)"
-    if [ -n "$selected_alias" ]; then
-        echo "Alias: $selected_alias"
-    fi
+    [ -n "$selected_alias" ] && echo "Alias: $selected_alias"
     echo "UDID: $selected_udid"
-    echo "Backup root: $backup_root"
+    echo "Backup root: $BACKUP_ROOT"
     echo "Backup set: $backup_dir"
     echo "Mode: $IPHONE_MODE_LABEL"
     echo "Encryption: $IPHONE_ENCRYPTION_MODE"
-    echo "Note: iOS device backup data is stored in idevicebackup2 format for iTunes/Finder compatibility."
-    SUMMARY_MODE="$IPHONE_BACKUP_MODE"
-    SUMMARY_DETECT="none"
-    SUMMARY_DEST="$backup_dir"
 
     if [ "$IPHONE_BACKUP_MODE" = "update" ]; then
         if [ ! -f "$backup_dir/Manifest.db" ] && [ ! -f "$backup_dir/Manifest.mbdb" ]; then
-            if idevicebackup2 -u "$selected_udid" info "$backup_dir" >>"$ERROR_LOG" 2>&1; then
-                echo "Note: Existing backup validated via idevicebackup2 info."
-            else
-                echo "Error: No existing full backup for this iOS device. Incremental update is not possible."
+            if ! idevicebackup2 -u "$selected_udid" info "$backup_dir" >>"$ERROR_LOG" 2>&1; then
+                log_error "No existing full backup for this device. Update is not possible."
+                echo "Run a full backup first, then use update mode."
                 exit 1
             fi
         fi
+
         if [ -f "$mode_file" ]; then
             existing_mode="$(sed -n '1p' "$mode_file")"
             known_mode=1
@@ -255,58 +252,43 @@ run_ios_device_backup() {
                 known_mode=0
             fi
         fi
+
         if [ "$known_mode" -eq 1 ] && [ "$existing_mode" != "$IPHONE_ENCRYPTION_MODE" ]; then
-            echo "Error: Existing backup is '$existing_mode' but requested '$IPHONE_ENCRYPTION_MODE'."
+            log_error "Existing backup uses '$existing_mode' but requested '$IPHONE_ENCRYPTION_MODE'."
             echo "Create a new full backup to switch encryption mode."
             exit 1
-        elif [ "$known_mode" -eq 0 ]; then
-            echo "Warning: Existing encryption metadata not found. Proceeding based on current device encryption state."
-            printf 'Warning: Missing/invalid encryption metadata for %s\n' "$selected_udid" >> "$ERROR_LOG"
         fi
     fi
 
-    if [ "$DRY_RUN" -eq 1 ]; then
-        echo "Dry-run: iOS device backup checks completed. No backup/encryption changes were executed."
-        exit 0
+    if ! mkdir -p "$BACKUP_ROOT" >/dev/null 2>&1; then
+        BACKUP_ROOT="/tmp/$APP_NAME-device-backups"
+        mkdir -p "$BACKUP_ROOT"
+        log_warn "Backup root not writable. Falling back to $BACKUP_ROOT."
     fi
 
-    if ! mkdir -p "$backup_root" >/dev/null 2>&1; then
-        backup_root="/tmp/$APP_NAME-device-backups"
-        mkdir -p "$backup_root"
-        echo "Warning: Backup root not writable. Falling back to $backup_root."
-    fi
-    echo "$backup_root" > "$DEVICE_BACKUP_ROOT_FILE"
-    backup_dir="$backup_root/$selected_udid"
-    mode_file="$backup_root/.${selected_udid}.mode"
-
-    # Pre-flight disk space check
-    local device_total=""
-    local device_avail=""
-    local device_used=0
-    local host_free=0
-    local existing_backup_size=0
-    local estimated_bytes=0
-    local estimated_human=""
-    local host_free_human=""
+    echo "$BACKUP_ROOT" > "$DEVICE_BACKUP_ROOT_FILE"
+    backup_dir="$BACKUP_ROOT/$selected_udid"
+    mode_file="$BACKUP_ROOT/.${selected_udid}.mode"
 
     device_total="$(ideviceinfo -u "$selected_udid" -q com.apple.disk_usage -k TotalDataCapacity 2>/dev/null || true)"
     device_avail="$(ideviceinfo -u "$selected_udid" -q com.apple.disk_usage -k TotalDataAvailable 2>/dev/null || true)"
 
     if [ -n "$device_total" ] && [ -n "$device_avail" ] && [ "$device_total" -gt 0 ] 2>/dev/null; then
         device_used=$((device_total - device_avail))
-        host_free="$(df -PB1 "$backup_root" | awk 'NR==2 {print $4}')"
+
+        host_df_target="$BACKUP_ROOT"
+        while [ ! -d "$host_df_target" ]; do
+            host_df_target="$(dirname "$host_df_target")"
+            [ "$host_df_target" = "/" ] && break
+        done
+        host_free="$(df -PB1 "$host_df_target" | awk 'NR==2 {print $4}')"
 
         if [ "$IPHONE_BACKUP_MODE" = "update" ] && [ -d "$backup_dir" ]; then
             existing_backup_size="$(du -sb "$backup_dir" 2>/dev/null | awk '{print $1}')"
             existing_backup_size="${existing_backup_size:-0}"
-            # Incremental: estimate 10% of device data as delta, minimum 1 GiB
             estimated_bytes=$((device_used / 10))
-            if [ "$estimated_bytes" -lt 1073741824 ]; then
-                estimated_bytes=1073741824
-            fi
+            [ "$estimated_bytes" -lt 1073741824 ] && estimated_bytes=1073741824
         else
-            # Full backup: estimate device used data (backup is typically smaller
-            # due to excluded system files, but this is a safe upper bound)
             estimated_bytes="$device_used"
         fi
 
@@ -315,36 +297,18 @@ run_ios_device_backup() {
 
         echo ""
         echo "Disk space check:"
-        echo " - Device data used:  $(human_bytes "$device_used")"
-        if [ "$IPHONE_BACKUP_MODE" = "update" ] && [ "$existing_backup_size" -gt 0 ]; then
-            echo " - Existing backup:   $(human_bytes "$existing_backup_size")"
-        fi
         echo " - Estimated need:    $estimated_human"
         echo " - Available on host: $host_free_human"
 
         if [ "$host_free" -lt "$estimated_bytes" ]; then
-            echo ""
-            echo "Warning: Available disk space may be insufficient for this backup."
-            echo " - Estimated:  $estimated_human"
-            echo " - Available:  $host_free_human"
-            printf 'Warning: Preflight low-space for device backup. estimated=%s available=%s\n' \
-                "$estimated_human" "$host_free_human" >> "$ERROR_LOG"
-
-            if [ "$ALLOW_LOW_SPACE" -eq 1 ]; then
-                echo "Continuing despite low-space warning due to --allow-low-space."
-            elif [ "$AUTO_YES" -eq 1 ]; then
-                echo "Error: Non-interactive run hit low-space warning. Use --allow-low-space to continue."
-                printf 'Error: Non-interactive abort due to low-space without --allow-low-space.\n' >> "$ERROR_LOG"
-                exit 1
-            elif ! confirm_yes_no "Continue anyway?" 0; then
+            log_warn "Available disk space may be insufficient for this backup."
+            if ! confirm_yes_no "Continue anyway?" 0; then
                 echo "Operation canceled."
                 exit 1
             fi
         fi
     else
-        echo "Note: Could not query device storage info. Skipping disk space pre-check."
-        printf 'Note: disk_usage query returned empty (total=%s avail=%s)\n' \
-            "${device_total:-empty}" "${device_avail:-empty}" >> "$ERROR_LOG"
+        log_warn "Could not query device storage info. Skipping preflight disk check."
     fi
 
     ensure_device_encryption_mode "$selected_udid" "$IPHONE_ENCRYPTION_MODE"
@@ -355,25 +319,18 @@ run_ios_device_backup() {
             rm -rf "$backup_dir"
         fi
         mkdir -p "$backup_dir"
-        echo "Starting full iOS device backup..."
+        echo "Starting full iOS backup..."
         run_interruptible idevicebackup2 -u "$selected_udid" backup --full "$backup_dir" 2>>"$ERROR_LOG"
     else
-        echo "Starting incremental iOS device backup update..."
+        echo "Starting incremental iOS backup update..."
         run_interruptible idevicebackup2 -u "$selected_udid" backup "$backup_dir" 2>>"$ERROR_LOG"
     fi
 
     echo "$IPHONE_ENCRYPTION_MODE" > "$mode_file"
+
     echo "iOS device backup completed."
     echo "Backup folder: $backup_dir"
-    echo "Error details/warnings: $ERROR_LOG"
-    SUMMARY_TOTAL_FILES=0
-    SUMMARY_COPIED=0
-    SUMMARY_SKIPPED=0
-    SUMMARY_ERRORS=0
-    SUMMARY_DISK_FULL=0
-    SUMMARY_METADATA_SET=0
-    SUMMARY_METADATA_MISSING=0
-    SUMMARY_METADATA_FAIL=0
+    echo "Log file: $ERROR_LOG"
     exit 0
 }
 
@@ -381,24 +338,25 @@ run_ios_device_restore() {
     local required=(idevicebackup2 idevice_id ideviceinfo sed date find)
     local missing=()
     local cmd=""
+
     local devices=()
-    local backup_udids=()
+    local line=""
+    local dev=""
     local selected_udid=""
+    local selected_alias=""
     local device_name=""
+
     local backup_root=""
     local restore_dir=""
     local maybe_udid=""
-    local dev=""
     local answer=""
     local info_ok=0
-    local selected_alias=""
 
     for cmd in "${required[@]}"; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
             missing+=("$cmd")
         fi
     done
-
     if [ "${#missing[@]}" -gt 0 ]; then
         handle_missing_dependencies "${missing[@]}"
     fi
@@ -408,79 +366,39 @@ run_ios_device_restore() {
     else
         backup_root="$DEVICE_BACKUP_ROOT_DEFAULT"
     fi
-
-    map_backup_kind "iphone"
-    SUMMARY_BACKUP_KIND="iphone"
-    SUMMARY_MODE="restore"
-    SUMMARY_DETECT="none"
+    backup_root="$(expand_user_path "$backup_root")"
 
     while IFS= read -r line; do
         [ -n "$line" ] && devices+=("$line")
     done < <(idevice_id -l 2>>"$ERROR_LOG" || true)
 
-    if [ "$AUTO_YES" -ne 1 ]; then
-        for dev in "${devices[@]}"; do
-            prompt_udid_alias_for_missing "$dev"
-        done
-        if confirm_yes_no "Open UDID alias management?" 0; then
-            manage_udid_aliases_interactive "${devices[@]}"
-        fi
-    fi
-
-    if [ -n "$CLI_RESTORE_DIR" ]; then
-        restore_dir="${CLI_RESTORE_DIR%/}"
-        maybe_udid="$(basename "$restore_dir")"
-        if is_probable_udid "$maybe_udid"; then
-            backup_udids+=("$maybe_udid")
-        fi
-    else
-        while IFS= read -r line; do
-            [ -n "$line" ] && backup_udids+=("$line")
-        done < <(list_backup_udids "$backup_root")
+    for dev in "${devices[@]}"; do
+        prompt_udid_alias_for_missing "$dev"
+    done
+    if [ "${#devices[@]}" -gt 0 ] && confirm_yes_no "Open device alias manager (optional)?" 0; then
+        manage_udid_aliases_interactive "${devices[@]}"
     fi
 
     selected_udid="$(require_single_usb_device "iOS device restore")"
-    if [ -n "$CLI_UDID" ]; then
-        validate_udid_value "$CLI_UDID"
-        if [ "$CLI_UDID" != "$selected_udid" ]; then
-            echo "Error: --udid '$CLI_UDID' does not match the only connected device '$selected_udid'."
-            exit 1
-        fi
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        if [ "${#backup_udids[@]}" -eq 1 ]; then
-            echo "Note: --yes without --udid accepted because exactly one backup UDID is available: ${backup_udids[0]}"
-        else
-            echo "Error: --yes restore requires --udid unless exactly one backup UDID is available."
-            exit 1
-        fi
-    fi
+    validate_udid_value "$selected_udid"
 
-    if [ -z "$CLI_RESTORE_DIR" ]; then
-        if [ "$AUTO_YES" -eq 1 ]; then
-            echo "Error: Non-interactive restore requires --restore-dir."
-            exit 1
-        fi
-        read -r -e -p "Please enter restore directory path: " restore_dir
-        restore_dir="${restore_dir%/}"
-    fi
+    read -r -e -p "Restore source directory path: " restore_dir
+    restore_dir="${restore_dir%/}"
+    restore_dir="$(expand_user_path "$restore_dir")"
 
     if [ -z "$restore_dir" ]; then
-        echo "Error: Restore directory is required."
+        log_error "Restore directory is required."
         exit 1
     fi
 
     if [ ! -d "$restore_dir" ]; then
-        echo "Error: Restore directory not found: $restore_dir"
+        log_error "Restore directory not found: $restore_dir"
         exit 1
     fi
 
     maybe_udid="$(basename "$restore_dir")"
     if is_probable_udid "$maybe_udid" && [ "$maybe_udid" != "$selected_udid" ]; then
-        echo "Warning: Restore set appears to be for UDID '$maybe_udid', target device is '$selected_udid'."
-        if [ "$AUTO_YES" -eq 1 ]; then
-            echo "Error: UDID mismatch requires interactive confirmation. Re-run without --yes to confirm."
-            exit 1
-        fi
+        log_warn "Restore set appears to be for UDID '$maybe_udid', target is '$selected_udid'."
         if ! confirm_yes_no "Continue restore despite UDID mismatch?" 0; then
             echo "Operation canceled."
             exit 1
@@ -492,35 +410,27 @@ run_ios_device_restore() {
     elif idevicebackup2 -u "$selected_udid" info "$restore_dir" >>"$ERROR_LOG" 2>&1; then
         info_ok=1
     fi
+
     if [ "$info_ok" -ne 1 ]; then
-        echo "Error: '$restore_dir' does not look like a valid idevicebackup2 backup set."
+        log_error "'$restore_dir' does not look like a valid idevicebackup2 backup set."
+        echo "Select a directory that contains Manifest.db or Manifest.mbdb."
         exit 1
     fi
 
     require_device_unlocked "$selected_udid"
 
     device_name="$(ideviceinfo -u "$selected_udid" -k DeviceName 2>>"$ERROR_LOG" || echo "Unknown iOS device")"
-    echo "Selected iOS device: $device_name"
     selected_alias="$(udid_alias_get "$selected_udid" 2>/dev/null || true)"
-    if [ -n "$selected_alias" ]; then
-        echo "Alias: $selected_alias"
-    fi
+
+    echo "Selected iOS device: $device_name"
+    [ -n "$selected_alias" ] && echo "Alias: $selected_alias"
     echo "UDID: $selected_udid"
     echo "Restore set: $restore_dir"
-    echo "Note: Restore uses idevicebackup2."
-    SUMMARY_DEST="$restore_dir"
 
-    if [ "$DRY_RUN" -eq 1 ]; then
-        echo "Dry-run: iOS device restore checks completed. No restore was executed."
+    read -r -p "Start restore now? This can overwrite data on the iOS device. [y/N]: " answer
+    if [[ ! "$answer" =~ ^[Yy]$ ]]; then
+        echo "Operation canceled."
         exit 0
-    fi
-
-    if [ "$AUTO_YES" -ne 1 ]; then
-        read -r -p "Start restore now? This can overwrite data on the iOS device. [y/N]: " answer
-        if [[ ! "$answer" =~ ^[Yy]$ ]]; then
-            echo "Operation canceled."
-            exit 0
-        fi
     fi
 
     echo "Starting iOS device restore..."
@@ -532,14 +442,6 @@ run_ios_device_restore() {
 
     echo "iOS device restore completed."
     echo "Restore source: $restore_dir"
-    echo "Error details/warnings: $ERROR_LOG"
-    SUMMARY_TOTAL_FILES=0
-    SUMMARY_COPIED=0
-    SUMMARY_SKIPPED=0
-    SUMMARY_ERRORS=0
-    SUMMARY_DISK_FULL=0
-    SUMMARY_METADATA_SET=0
-    SUMMARY_METADATA_MISSING=0
-    SUMMARY_METADATA_FAIL=0
+    echo "Log file: $ERROR_LOG"
     exit 0
 }

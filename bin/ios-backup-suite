@@ -1,25 +1,8 @@
 #!/usr/bin/env bash
 
-# ==============================================================================
-# Script for two backup kinds:
-# - media backup (photo/video export via ifuse)
-#   - mode 1: full copy (flat media folder)
-#   - mode 2: new media only (flat media folder; index/hash detection)
-#   - mode 3: new media only with source-like folder structure (index/hash detection)
-#   - copies in chronological order (mtime ascending)
-# - iphone backup (device backup via idevicebackup2)
-#   - full backup (replaces previous set for same UDID)
-#   - backup update (incremental, requires existing set)
-#   - restore from existing backup set
-#
-# Source index format (tab-separated):
-#   source_relative_path<TAB>sha256<TAB>size
-# ==============================================================================
-
 set -euo pipefail
 
-# ---- Ensure Perl vendor/site paths are available (may be stripped by sudo) ----
-
+# Ensure Perl vendor/site paths are available (may be stripped by sudo)
 for _ibs_perldir in /usr/bin/vendor_perl /usr/bin/site_perl /usr/bin/core_perl; do
     case ":$PATH:" in
         *":$_ibs_perldir:"*) ;;
@@ -28,9 +11,52 @@ for _ibs_perldir in /usr/bin/vendor_perl /usr/bin/site_perl /usr/bin/core_perl; 
 done
 unset _ibs_perldir
 
-# ---- Source loader ----
-
 _IBS_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
+print_help() {
+    local readme_path=""
+    local candidate=""
+
+    for candidate in "${IBS_README_PATH:-}" "$(dirname "$_IBS_SELF")/../README.md" "$PWD/README.md"; do
+        [ -n "$candidate" ] || continue
+        if [ -f "$candidate" ]; then
+            readme_path="$(cd "$(dirname "$candidate")" && pwd)/$(basename "$candidate")"
+            break
+        fi
+    done
+
+    cat <<'EOF'
+Usage: ios-backup-suite [--help]
+
+Interactive backup wizard for iOS/iPadOS devices.
+Start without options to run the interactive wizard.
+EOF
+
+    if [ -n "$readme_path" ]; then
+        echo "Documentation: $readme_path"
+    else
+        echo "Documentation: README.md in the project repository."
+    fi
+}
+
+if [ "$#" -gt 0 ]; then
+    case "$1" in
+        --help)
+            if [ "$#" -ne 1 ]; then
+                echo "Error: '--help' does not accept additional arguments."
+                exit 1
+            fi
+            print_help
+            exit 0
+            ;;
+        *)
+            echo "Error: Unknown option '$1'."
+            echo "Run 'ios-backup-suite --help' for usage."
+            exit 1
+            ;;
+    esac
+fi
+
 _IBS_LIB_DIR="${IBS_LIB_DIR:-$(dirname "$_IBS_SELF")/../lib/ios-backup-suite}"
 
 if [ ! -d "$_IBS_LIB_DIR" ]; then
@@ -44,422 +70,52 @@ for _ibs_mod in core deps device runtime iphone media; do
 done
 unset _ibs_mod
 
-# ---- Usage ----
-
-usage() {
-    cat <<'USAGE'
-Usage:
-  ./ios-backup-suite [options]
-
-Options:
-  -h, --help            Show this help message and exit
-  --backup-kind KIND    Backup kind: media|iphone (iphone = iOS device backup mode)
-  --restore             Restore iOS device from an existing backup set (iOS device mode only; requires --restore-dir)
-  --restore-dir PATH    Backup set directory for restore (iOS device mode only; requires --restore)
-  -d, --dest PATH       Destination directory for backup
-  -m, --mode MODE       Main mode: 1|2|3
-  --detect-mode MODE    Detection mode for 2/3: index|hash
-  --convert-compatible  Convert Apple media formats for compatibility (media only)
-  --media-transport T   Media transport: usb|network (media only)
-  --media-udid ID       Optional device selector for media network transport (UDID or alias)
-  --iphone-mode MODE    iOS device mode: full|update|restore (legacy option name)
-  --iphone-encryption MODE
-                        iOS device backup encryption: encrypted|unencrypted (legacy option name)
-  --udid ID             iOS device selector (UDID or saved alias, optional)
-  --set-udid-alias SPEC Set/rename UDID alias: UDID=ALIAS (standalone)
-  --list-udid-aliases   List connected UDIDs with aliases (standalone)
-  -s, --source-scope    Source scope: dcim|all
-  -y, --yes             Non-interactive mode (accept defaults and confirmations)
-  --allow-low-space     Continue even if preflight low-space warning is triggered
-  --include-photodata   Also include iOS PhotoData originals path (advanced)
-  --dry-run             Analyze and show what would happen without copying/backing up
-  --mount-point PATH    Custom iOS device mount point for media backup
-  --log-file PATH       Write error/warning log to custom file path
-  --log-level LEVEL     Log verbosity: error|warn|info|debug (default: info)
-  --json                Print final status as JSON
-  --auto-install-deps   With --yes: attempt automatic dependency installation
-
-Examples:
-  ./ios-backup-suite
-  ./ios-backup-suite --backup-kind media
-  ./ios-backup-suite --backup-kind media --media-transport network
-  ./ios-backup-suite --backup-kind media --media-transport network --media-udid YOUR_DEVICE_UDID
-  ./ios-backup-suite --backup-kind media --convert-compatible
-  ./ios-backup-suite --backup-kind iphone --iphone-mode full --iphone-encryption encrypted
-  ./ios-backup-suite --set-udid-alias YOUR_UDID=Julian
-  ./ios-backup-suite --list-udid-aliases
-  ./ios-backup-suite --backup-kind iphone --restore --restore-dir "$HOME/Backups/iOSDeviceBackups/YOUR_DEVICE_UDID" --udid YOUR_DEVICE_UDID
-  ./ios-backup-suite --backup-kind iphone --iphone-mode restore --restore --restore-dir "$HOME/Backups/iOSDeviceBackups/YOUR_DEVICE_UDID" --udid YOUR_DEVICE_UDID
-  ./ios-backup-suite --dest "$HOME/Backups/iOSDevice" --mode 1
-  ./ios-backup-suite --mode 2 --detect-mode index
-  ./ios-backup-suite --mode 3 --detect-mode hash
-  ./ios-backup-suite --dest "/mnt/backup/ios-device" --mode 2 --detect-mode index --yes
-  ./ios-backup-suite --dest "/mnt/backup/ios-device" --mode 3 --detect-mode hash --yes --allow-low-space
-  ./ios-backup-suite --source-scope dcim
-  ./ios-backup-suite --source-scope all
-  ./ios-backup-suite --include-photodata
-  ./ios-backup-suite --dry-run --dest "/mnt/backup/ios-device" --mode 2 --detect-mode index
-  ./ios-backup-suite --json --log-level debug
-USAGE
-}
-
-# ---- CLI state ----
-
-AUTO_YES=0
-ALLOW_LOW_SPACE=0
-INCLUDE_PHOTODATA=0
-CONVERT_COMPATIBLE=0
-LIVE_PHOTO_JPEG_ONLY=1
-BACKUP_KIND="media"
-IPHONE_BACKUP_MODE=""
-IPHONE_MODE_LABEL=""
-IPHONE_ENCRYPTION_MODE=""
-CLI_BACKUP_KIND=""
-CLI_IPHONE_MODE=""
-CLI_IPHONE_ENCRYPTION=""
-CLI_UDID=""
-CLI_SOURCE_SCOPE=""
-CLI_DEST_DIR=""
-CLI_MODE_INPUT=""
-CLI_DETECT_INPUT=""
-CLI_RESTORE=0
-CLI_RESTORE_DIR=""
-CLI_SET_UDID_ALIAS=""
-CLI_LIST_UDID_ALIASES=0
-CLI_MEDIA_TRANSPORT=""
-CLI_MEDIA_UDID=""
-
-# ---- CLI parsing ----
-
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --backup-kind)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --backup-kind expects a value (media|iphone)."
-                exit 1
-            fi
-            CLI_BACKUP_KIND="$2"
-            shift 2
-            ;;
-        --restore)
-            CLI_RESTORE=1
-            shift
-            ;;
-        --restore-dir)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --restore-dir expects a path."
-                exit 1
-            fi
-            CLI_RESTORE_DIR="$2"
-            shift 2
-            ;;
-        -d|--dest)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --dest expects a path."
-                exit 1
-            fi
-            CLI_DEST_DIR="$2"
-            shift 2
-            ;;
-        --iphone-mode)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --iphone-mode expects a value (full|update|restore)."
-                exit 1
-            fi
-            CLI_IPHONE_MODE="$2"
-            shift 2
-            ;;
-        --iphone-encryption)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --iphone-encryption expects a value (encrypted|unencrypted)."
-                exit 1
-            fi
-            CLI_IPHONE_ENCRYPTION="$2"
-            shift 2
-            ;;
-        --udid)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --udid expects a value."
-                exit 1
-            fi
-            CLI_UDID="$2"
-            shift 2
-            ;;
-        --set-udid-alias)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --set-udid-alias expects UDID=ALIAS."
-                exit 1
-            fi
-            CLI_SET_UDID_ALIAS="$2"
-            shift 2
-            ;;
-        --list-udid-aliases)
-            CLI_LIST_UDID_ALIASES=1
-            shift
-            ;;
-        -m|--mode)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --mode expects a value."
-                exit 1
-            fi
-            CLI_MODE_INPUT="$2"
-            shift 2
-            ;;
-        --detect-mode)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --detect-mode expects a value (index|hash)."
-                exit 1
-            fi
-            CLI_DETECT_INPUT="$2"
-            shift 2
-            ;;
-        --media-transport)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --media-transport expects a value (usb|network)."
-                exit 1
-            fi
-            CLI_MEDIA_TRANSPORT="$2"
-            shift 2
-            ;;
-        --media-udid)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --media-udid expects a value."
-                exit 1
-            fi
-            CLI_MEDIA_UDID="$2"
-            shift 2
-            ;;
-        --convert-compatible)
-            CONVERT_COMPATIBLE=1
-            shift
-            ;;
-        -s|--source-scope)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --source-scope expects a value (dcim|all)."
-                exit 1
-            fi
-            CLI_SOURCE_SCOPE="$2"
-            shift 2
-            ;;
-        -y|--yes)
-            AUTO_YES=1
-            shift
-            ;;
-        --allow-low-space)
-            ALLOW_LOW_SPACE=1
-            shift
-            ;;
-        --include-photodata)
-            INCLUDE_PHOTODATA=1
-            shift
-            ;;
-        --dry-run)
-            DRY_RUN=1
-            SUMMARY_DRY_RUN=1
-            shift
-            ;;
-        --mount-point)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --mount-point expects a path."
-                exit 1
-            fi
-            CLI_MOUNT_POINT="$2"
-            shift 2
-            ;;
-        --log-file)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --log-file expects a path."
-                exit 1
-            fi
-            CLI_LOG_FILE="$2"
-            shift 2
-            ;;
-        --log-level)
-            if [ "${2:-}" = "" ]; then
-                echo "Error: --log-level expects error|warn|info|debug."
-                exit 1
-            fi
-            LOG_LEVEL="$2"
-            shift 2
-            ;;
-        --json)
-            JSON_OUTPUT=1
-            shift
-            ;;
-        --auto-install-deps)
-            AUTO_INSTALL_DEPS=1
-            shift
-            ;;
-        *)
-            echo "Error: Unknown option '$1'"
-            usage
-            exit 1
-            ;;
-    esac
-done
-
-# ---- Post-parse validation ----
-
-if { [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ]; } && [ -z "$CLI_BACKUP_KIND" ]; then
-    CLI_BACKUP_KIND="iphone"
-fi
-
-if [ "$CLI_RESTORE" -eq 1 ] && [ -z "$CLI_RESTORE_DIR" ]; then
-    echo "Error: --restore requires --restore-dir."
-    exit 1
-fi
-
-if [ -n "$CLI_RESTORE_DIR" ] && [ "$CLI_RESTORE" -ne 1 ]; then
-    echo "Error: --restore-dir requires --restore."
-    exit 1
-fi
-
-if [ -n "$CLI_IPHONE_MODE" ] && { [ "$CLI_IPHONE_MODE" = "restore" ] || [ "$CLI_IPHONE_MODE" = "3" ]; } && [ "$CLI_RESTORE" -ne 1 ]; then
-    echo "Error: --iphone-mode restore requires --restore."
-    exit 1
-fi
-
-if [ "$(log_level_to_num "$LOG_LEVEL")" -lt 0 ]; then
-    echo "Error: Invalid --log-level '$LOG_LEVEL'. Allowed: error|warn|info|debug."
-    exit 1
-fi
-
-if [ "$AUTO_INSTALL_DEPS" -eq 1 ] && [ "$AUTO_YES" -ne 1 ]; then
-    echo "Error: --auto-install-deps is only valid together with --yes."
-    exit 1
-fi
-
-# ---- Dispatch setup ----
-
-exec 3>&1
-configure_output_behavior
 init_runtime_paths
 trap 'on_exit' EXIT
 trap 'trap - INT TERM; kill 0 2>/dev/null; exit 130' INT TERM
 acquire_run_lock
+ensure_linux_only
+ensure_all_dependencies_loaded
 
-# ---- Standalone commands ----
-
-if [ -n "$CLI_SET_UDID_ALIAS" ]; then
-    if [ -n "$CLI_BACKUP_KIND" ] || [ -n "$CLI_IPHONE_MODE" ] || [ -n "$CLI_IPHONE_ENCRYPTION" ] || [ -n "$CLI_UDID" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ -n "$CLI_DEST_DIR" ] || [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ] || [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ] || [ "$CLI_LIST_UDID_ALIASES" -eq 1 ] || [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUTPUT" -eq 1 ]; then
-        echo "Error: --set-udid-alias is standalone and cannot be combined with backup/restore options."
-        exit 1
-    fi
-
-    if [[ "$CLI_SET_UDID_ALIAS" != *=* ]]; then
-        echo "Error: --set-udid-alias format must be UDID=ALIAS."
-        exit 1
-    fi
-
-    alias_udid="${CLI_SET_UDID_ALIAS%%=*}"
-    alias_value="${CLI_SET_UDID_ALIAS#*=}"
-    validate_udid_value "$alias_udid"
-    alias_value="$(normalize_alias_value "$alias_value")"
-    if [ -z "$alias_value" ]; then
-        echo "Error: Alias must not be empty."
-        exit 1
-    fi
-    udid_alias_set "$alias_udid" "$alias_value"
-    echo "Alias updated: $(udid_alias_label "$alias_udid")"
-    exit 0
-fi
-
-if [ "$CLI_LIST_UDID_ALIASES" -eq 1 ]; then
-    if [ -n "$CLI_BACKUP_KIND" ] || [ -n "$CLI_IPHONE_MODE" ] || [ -n "$CLI_IPHONE_ENCRYPTION" ] || [ -n "$CLI_UDID" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ -n "$CLI_DEST_DIR" ] || [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ] || [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ] || [ "$DRY_RUN" -eq 1 ] || [ "$JSON_OUTPUT" -eq 1 ]; then
-        echo "Error: --list-udid-aliases is standalone and cannot be combined with backup/restore options."
-        exit 1
-    fi
-    print_udid_alias_list
-    exit $?
-fi
-
-# ---- Run start ----
-
-{
-    echo "[$(date '+%F %T')] Starting ios-backup-suite run"
-} >> "$ERROR_LOG"
-log_msg debug "Runtime options: yes=$AUTO_YES dry_run=$DRY_RUN json=$JSON_OUTPUT allow_low_space=$ALLOW_LOW_SPACE auto_install_deps=$AUTO_INSTALL_DEPS log_level=$LOG_LEVEL"
-
-# ---- Backup kind selection + dispatch loop ----
+log_info "Starting interactive run"
 
 while true; do
-    if [ -n "$CLI_BACKUP_KIND" ]; then
-        map_backup_kind "$CLI_BACKUP_KIND"
-    elif [ "$AUTO_YES" -eq 1 ]; then
-        map_backup_kind "media"
-    else
-        echo ""
-        echo "Select backup kind:"
-        echo "  1) Media backup (photos/videos)"
-        echo "  2) iOS device backup (idevicebackup2, iTunes-compatible format)"
-        read -r -p "Please choose [1/2/b, default 1]: " BACKUP_KIND_INPUT
-        if is_back_request "${BACKUP_KIND_INPUT:-}"; then
-            echo "Exiting."
-            exit 0
-        fi
-        BACKUP_KIND_INPUT=${BACKUP_KIND_INPUT:-1}
-        case "$BACKUP_KIND_INPUT" in
-            2) map_backup_kind "iphone" ;;
-            *) map_backup_kind "media" ;;
-        esac
+    BACKUP_KIND_INPUT=""
+
+    echo ""
+    echo "Select backup type:"
+    echo "  1) Media backup (photos and videos)"
+    echo "  2) Full iOS device backup (Apple-compatible backup format)"
+    read -r -p "Choose [1/2] (Enter=1, b=exit): " BACKUP_KIND_INPUT
+
+    if is_back_request "${BACKUP_KIND_INPUT:-}"; then
+        echo "Program exited."
+        exit 0
     fi
 
-    # ---- iPhone dispatch ----
+    BACKUP_KIND_INPUT=${BACKUP_KIND_INPUT:-1}
+    case "$BACKUP_KIND_INPUT" in
+        1) map_backup_kind "media" ;;
+        2) map_backup_kind "iphone" ;;
+        *)
+            echo "Invalid selection. Please enter 1, 2, or b."
+            continue
+            ;;
+    esac
 
     if [ "$BACKUP_KIND" = "iphone" ]; then
-        if [ -n "$CLI_MODE_INPUT" ] || [ -n "$CLI_DETECT_INPUT" ] || [ -n "$CLI_SOURCE_SCOPE" ] || [ "$INCLUDE_PHOTODATA" -eq 1 ] || [ "$CONVERT_COMPATIBLE" -eq 1 ] || [ -n "$CLI_MOUNT_POINT" ] || [ -n "$CLI_MEDIA_TRANSPORT" ] || [ -n "$CLI_MEDIA_UDID" ]; then
-            echo "Error: Media-only options (--mode, --detect-mode, --source-scope, --include-photodata, --convert-compatible, --mount-point, --media-transport, --media-udid) cannot be used with --backup-kind iphone."
-            exit 1
-        fi
-        if [ -n "$CLI_UDID" ]; then
-            if ! CLI_UDID="$(resolve_udid_or_alias "$CLI_UDID" "--udid")"; then
-                exit 1
-            fi
-        fi
-        if [ "$CLI_RESTORE" -eq 1 ]; then
-            if [ -n "$CLI_IPHONE_MODE" ] && [ "$CLI_IPHONE_MODE" != "restore" ] && [ "$CLI_IPHONE_MODE" != "3" ]; then
-                echo "Error: --restore cannot be combined with --iphone-mode values other than restore."
-                exit 1
-            fi
-            if [ -n "$CLI_IPHONE_ENCRYPTION" ]; then
-                echo "Error: --restore cannot be combined with --iphone-encryption."
-                exit 1
-            fi
-            run_ios_device_restore
-        fi
         rc=0
         run_ios_device_backup || rc=$?
         if [ "$rc" -eq 42 ]; then
-            if [ -n "$CLI_BACKUP_KIND" ]; then
-                exit 0
-            fi
-            continue  # re-show backup-kind prompt
-        elif [ "$rc" -ne 0 ]; then
-            exit "$rc"
+            continue
         fi
-        break
+        exit "$rc"
     fi
-
-    if [ -n "$CLI_IPHONE_MODE" ] || [ -n "$CLI_IPHONE_ENCRYPTION" ] || [ -n "$CLI_UDID" ] || [ "$CLI_RESTORE" -eq 1 ] || [ -n "$CLI_RESTORE_DIR" ]; then
-        echo "Error: iOS device options (--iphone-mode, --iphone-encryption, --udid, --restore, --restore-dir) require --backup-kind iphone."
-        exit 1
-    fi
-
-    # ---- Media backup ----
 
     rc=0
     run_media_backup || rc=$?
     if [ "$rc" -eq 42 ]; then
-        if [ -n "$CLI_BACKUP_KIND" ]; then
-            exit 0
-        fi
-        continue  # re-show backup-kind prompt
-    elif [ "$rc" -ne 0 ]; then
-        exit "$rc"
+        continue
     fi
-    break
+    exit "$rc"
 done

@@ -1,9 +1,0 @@
-[Unit]
-Description=Run iOS Backup Suite daily
-
-[Timer]
-OnCalendar=*-*-* 22:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
